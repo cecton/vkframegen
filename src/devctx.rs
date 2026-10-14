@@ -30,6 +30,11 @@ type PfnGetPdProps =
     unsafe extern "system" fn(vk::PhysicalDevice, *mut vk::PhysicalDeviceProperties);
 type PfnGetPdMemProps =
     unsafe extern "system" fn(vk::PhysicalDevice, *mut vk::PhysicalDeviceMemoryProperties);
+type PfnGetPdSurfaceCaps = unsafe extern "system" fn(
+    vk::PhysicalDevice,
+    vk::SurfaceKHR,
+    *mut vk::SurfaceCapabilitiesKHR,
+) -> vk::Result;
 type PfnGipa = unsafe extern "system" fn(
     vk::Instance,
     *const std::ffi::c_char,
@@ -38,6 +43,7 @@ type PfnGipa = unsafe extern "system" fn(
 static GLOBAL_PD_QUEUE_PROPS: OnceLock<usize> = OnceLock::new();
 static GLOBAL_PD_PROPS: OnceLock<usize> = OnceLock::new();
 static GLOBAL_PD_MEM_PROPS: OnceLock<usize> = OnceLock::new();
+static GLOBAL_PD_SURFACE_CAPS: OnceLock<usize> = OnceLock::new();
 
 fn resolve_gipa<T: Copy>(gipa: PfnGipa, instance: vk::Instance, name: &str) -> Option<T> {
     let cname = CString::new(name).ok()?;
@@ -87,6 +93,32 @@ pub unsafe fn capture_pd_fns(gipa_addr: usize, instance: vk::Instance) {
     {
         let _ = GLOBAL_PD_MEM_PROPS.set(f as usize);
     }
+    if let Some(f) = resolve_gipa::<PfnGetPdSurfaceCaps>(
+        gipa,
+        instance,
+        "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+    ) {
+        let _ = GLOBAL_PD_SURFACE_CAPS.set(f as usize);
+    }
+}
+
+/// Max swapchain image count for a surface, resolved through the captured
+/// instance chain (reference `Utils::getMaxImageCount`): `0` means unlimited
+/// and is reported as 999. `None` when the chain cannot answer (callers then
+/// proceed without clamping).
+pub fn max_image_count(pd: vk::PhysicalDevice, surface: vk::SurfaceKHR) -> Option<u32> {
+    let f_addr = GLOBAL_PD_SURFACE_CAPS.get().copied().unwrap_or(0);
+    if f_addr == 0 || surface.as_raw() == 0 {
+        return None;
+    }
+    let f: PfnGetPdSurfaceCaps = unsafe { std::mem::transmute_copy::<usize, PfnGetPdSurfaceCaps>(&f_addr) };
+    let mut caps = vk::SurfaceCapabilitiesKHR::default();
+    let res = unsafe { f(pd, surface, &mut caps) };
+    if res != vk::Result::SUCCESS {
+        crate::log_debug!("devctx: surface caps query failed: {res:?}; no clamp");
+        return None;
+    }
+    Some(if caps.max_image_count == 0 { 999 } else { caps.max_image_count })
 }
 
 fn missing_instance_resolver(res: &str) -> VulkanError {
@@ -186,6 +218,8 @@ pub unsafe fn build_dev_ctx(
         ));
     };
     let next = NextDevice::resolve_all(device, gpa);
+    // latch the chain present for queue-domain passthrough paths
+    crate::hooks::set_chain_queue_present(next.queue_present);
 
     let Some(get_device_queue) = next.get_device_queue else {
         return Err(VulkanError::new(

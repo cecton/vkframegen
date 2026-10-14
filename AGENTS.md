@@ -20,7 +20,7 @@ Pure-Rust rewrite of a reference layer trimmed to its performance-mode backend. 
 ## Debugging
 
 Verbose logging enabled via `VKFRAMEGEN_LOG=/path/logfile` (all layer decisions, hook hits, FGI state transitions, fd/semaphore handoffs). Logging to stderr always available with `VKFRAMEGEN_LOG_LEVEL=debug|info|warn|error` (default info). Every phase change logged. Missing fn pointer or unsupported surface → log loudly, passthrough framegen for that swapchain only (never crash host).
-Safety: on FGI init failure, flip `force_2x=false` permanently for process; no retry storm.
+Safety: on FGI init failure, flip `force_2x=false` permanently for process; no retry storm. Every new swapchain then initializes as passthrough; nothing re-inits the engine for the process lifetime.
 
 ## Build
 

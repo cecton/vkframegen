@@ -182,6 +182,12 @@ impl Device {
         let mut compute_queue = vk::Queue::null();
         // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
         unsafe { get_device_queue(device, compute_family_idx, 0, &mut compute_queue) };
+        if compute_queue == vk::Queue::null() {
+            return Err(VulkanError::new(
+                vk::Result::ERROR_INITIALIZATION_FAILED,
+                "vkGetDeviceQueue returned a null compute queue",
+            ));
+        }
 
         let Some(destroy_device) = posts.destroy_device else {
             return Err(VulkanError::new(

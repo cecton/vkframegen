@@ -225,6 +225,8 @@ impl SwapState {
         unsafe { std::env::set_var("VKFRAMEGEN_DISABLE", "1") };
 
         let generation_count = MULTIPLIER - 1;
+        // Engine initialization failure is terminal for the process
+        // (AGENTS contract): flip force_2x once, then passthrough everything.
         unsafe {
             engine::initialize(
                 uuid,
@@ -233,9 +235,15 @@ impl SwapState {
                 u64::from(generation_count),
             )
         }
-        .map_err(fail)?;
-        let ctx_id =
-            engine::create_context(fds[0], fds[1], &out_fds, extent, format).map_err(fail)?;
+        .map_err(|e| {
+            crate::config::disable_force_2x("engine initialize failed");
+            fail(e)
+        })?;
+        let ctx_id = engine::create_context(fds[0], fds[1], &out_fds, extent, format)
+            .map_err(|e| {
+                crate::config::disable_force_2x("engine context creation failed");
+                fail(e)
+            })?;
         drop(_guard);
 
         // prepare render passes
