@@ -24,9 +24,9 @@ shaders are shipped pre-converted; the host DLL is never touched at runtime.
 ## Naming
 
 Project name: VkFrameGen. Crate: `vkframegen`. Layer:
-`VK_LAYER_vkframegen_x2`. There must be no reference to LSFG or Lossless
-anywhere in the codebase, log strings, or docs. The internal frame-generation
-engine module is called `fgi`.
+`VK_LAYER_vkframegen_x2`. There must be no reference to the upstream product
+or its predecessor anywhere in the codebase, log strings, or docs. The
+internal frame-generation engine module is called `fgi`.
 
 ## Architecture
 
