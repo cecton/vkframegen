@@ -68,16 +68,21 @@ impl Image {
         Ok(assemble(device, image, memory, view, extent, format, aspect_flags))
     }
 
-    /// Image whose backing memory is imported from `fd` (second C++
-    /// constructor): `VkExternalMemoryImageCreateInfo` on the image,
-    /// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT`, and an allocation
-    /// pNext chain of `VkImportMemoryFdInfoKHR` -> `VkMemoryDedicatedAllocate
-    /// InfoKHR`.
+    /// Image whose backing memory is imported from an already-open `fd`
+    /// (second C++ constructor): `VkExternalMemoryImageCreateInfo` on the
+    /// image, `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT`, and an
+    /// allocation pNext chain of `VkImportMemoryFdInfoKHR` ->
+    /// `VkMemoryDedicatedAllocateInfoKHR`.
     ///
-    /// fd contract, exact per spec: a successful import makes the driver own
-    /// (and close) the descriptor; a failed import leaves it open, so we close
-    /// it ourselves. `-1` selects plain allocation like the C++
-    /// `fd == -1 ? nullptr : &importInfo` pNext switch.
+    /// fd contract, exact per spec (VK_KHR_external_memory_fd): a successful
+    /// import makes the driver own (and close) the descriptor; the Rust
+    /// `OwnedFd` claim is released (`forget`) at exactly that instant —
+    /// right after `vkAllocateMemory` succeeds — so no later step (bind,
+    /// view, error propagation) can ever close it a second time. A failed
+    /// import leaves the fd unconsumed, so we close it ourselves on the
+    /// error path. `fd == -1` selects plain allocation like the C++
+    /// `fd == -1 ? nullptr : &importInfo` pNext switch (no import pNext
+    /// chained at all).
     pub fn from_fd(
         device: &Device,
         extent: vk::Extent2D,
@@ -107,11 +112,11 @@ impl Image {
             ..Default::default()
         };
 
-        // invariant: exactly-one-close contract — if allocation/binding or
-        // view creation fails before a successful import, `owned` is dropped
-        // here (closing the fd, which Vulkan may not touch); if the import
-        // succeeds, forget() releases Rust's claim so the driver's close is
-        // the only one.
+        // invariant: exactly-one-close contract — `owned` is handed by value
+        // to the alloc/bind chain, which closes it while the import has not
+        // yet succeeded (import never attempted or `vkAllocateMemory`
+        // failed) and forgets it the instant the fd import succeeds, since
+        // the driver then owns (and will close) the descriptor itself.
         let owned: Option<OwnedFd> = if fd != -1 {
             // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
             unsafe { Some(OwnedFd::from_raw_fd(fd)) }
@@ -119,21 +124,13 @@ impl Image {
             None
         };
 
-        let (image, memory, view) = match create_image_and_memory(
+        let (image, memory, view) = create_image_and_memory(
             device,
             &create_info,
             format,
             aspect_flags,
-            owned.as_ref().map(|f| f.as_raw_fd()),
-        ) {
-            Ok(ok) => ok,
-            Err(e) => {
-                drop(owned);
-                return Err(e);
-            }
-        };
-        // import consumed the fd and the driver will close it
-        std::mem::forget(owned);
+            owned,
+        )?;
 
         Ok(assemble(device, image, memory, view, extent, format, aspect_flags))
     }
@@ -218,7 +215,7 @@ fn create_image_and_memory(
     create_info: &vk::ImageCreateInfo<'_>,
     format: vk::Format,
     aspect_flags: vk::ImageAspectFlags,
-    import_fd: Option<RawFd>,
+    mut import_fd: Option<OwnedFd>,
 ) -> Result<(vk::Image, vk::DeviceMemory, vk::ImageView)> {
     let posts = device.posts();
     let create_image = need(posts, posts.create_image, "vkCreateImage")?;
@@ -230,10 +227,12 @@ fn create_image_and_memory(
     // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
     let res = unsafe { create_image(dev, create_info, std::ptr::null(), &mut image) };
     if res != vk::Result::SUCCESS || image.is_null() {
+        // import not attempted yet: `import_fd` drops at this return (it is
+        // still ours) and closes the fd.
         return Err(VulkanError::new(res, "Failed to create Vulkan image"));
     }
 
-    let memory = match alloc_bind_image_memory(device, image, import_fd) {
+    let memory = match alloc_bind_image_memory(device, image, import_fd.take()) {
         Ok(m) => m,
         Err(e) => {
             // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
@@ -241,6 +240,9 @@ fn create_image_and_memory(
             return Err(e);
         }
     };
+    // If we are here the fd (when one was imported) was forgotten by the
+    // allocate step on success, or dropped there on allocate failure: no
+    // path below closes an fd on our side again.
 
     let view = match create_view(device, image, format, aspect_flags) {
         Ok(v) => v,
@@ -258,13 +260,18 @@ fn create_image_and_memory(
 }
 
 /// Allocate (or import) and bind memory for `image`, mirroring the memory
-/// selection + allocation + binding sections of the C++ constructors. On
-/// bind failure the allocated memory (which for imports simply releases the
-/// imported reference) is freed before the error escapes.
+/// selection + allocation + binding sections of the C++ constructors. The
+/// fd lifetime follows the `VK_KHR_external_memory_fd` ownership rule: a
+/// failed `vkAllocateMemory` leaves the fd unconsumed (we drop the
+/// `OwnedFd`, closing it); a successful import transfers ownership to the
+/// driver, and the `OwnedFd` claim is forgotten at exactly that point so
+/// every later path (bind failure, view failure, error propagation) leaves
+/// the close to the driver alone. On bind failure the (imported or fresh)
+/// memory is freed before the error escapes.
 fn alloc_bind_image_memory(
     device: &Device,
     image: vk::Image,
-    import_fd: Option<RawFd>,
+    mut import_fd: Option<OwnedFd>,
 ) -> Result<vk::DeviceMemory> {
     let posts = device.posts();
     let allocate_memory = need(posts, posts.allocate_memory, "vkAllocateMemory")?;
@@ -316,7 +323,7 @@ fn alloc_bind_image_memory(
     let import = vk::ImportMemoryFdInfoKHR {
         p_next: (&mut dedicated as *mut vk::MemoryDedicatedAllocateInfo).cast(),
         handle_type: vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD,
-        fd: import_fd.unwrap_or(-1),
+        fd: import_fd.as_ref().map_or(-1, OwnedFd::as_raw_fd),
         ..Default::default()
     };
     let p_next: *const c_void = if import_fd.is_some() {
@@ -336,10 +343,22 @@ fn alloc_bind_image_memory(
     // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
     let res = unsafe { allocate_memory(dev, &alloc_info, std::ptr::null(), &mut memory) };
     if res != vk::Result::SUCCESS || memory.is_null() {
+        // Import failed (or was never attempted with a real fd): the driver
+        // did not consume the descriptor, so dropping `import_fd` here is
+        // our one close, per contract.
         return Err(VulkanError::new(
             res,
             "Failed to allocate memory for Vulkan image",
         ));
+    }
+    if let Some(owned) = import_fd.take() {
+        // invariant: driver owns fd after successful import
+        // (VK_KHR_external_memory_fd): the driver consumed the descriptor
+        // during vkAllocateMemory and closes it itself when the memory is
+        // released. Leak the Rust claim deliberately so no later step
+        // (bind failure, view failure, error propagation) closes it a
+        // second time.
+        std::mem::forget(owned);
     }
 
     // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.

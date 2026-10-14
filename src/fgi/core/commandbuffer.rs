@@ -56,9 +56,11 @@ impl CommandBuffer {
             state: Arc::new(AtomicU8::new(CommandBufferState::Empty.to_u8())),
             command_buffer: handle(command_buffer, move |cb: vk::CommandBuffer| {
                 // invariant: `pool_handle` is the pool the buffer was
-                // allocated from; the pool HandleBox is captured by value so
-                // vkFreeCommandBuffers always runs before vkDestroyCommandPool
-                // (the pool clone is dropped after this call returns).
+                // allocated from. Reality check: only the raw VkCommandPool
+                // handle is captured here — NOT the pool's HandleBox (the
+                // C++ `[pool = pool]` keep-alive capture was not ported) — so
+                // the pool wrapper must outlive this free for
+                // vkFreeCommandBuffers to see a valid pool.
                 let mut local = cb;
                 // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
                 unsafe { free_command_buffers(dev, pool_handle, 1, &mut local as *mut vk::CommandBuffer) };

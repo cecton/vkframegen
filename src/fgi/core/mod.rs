@@ -46,16 +46,21 @@ impl<T, F: FnMut(T)> HandleBox<T, F> {
 
 // Vulkan handles are plain copyable integers/pointers on all non-Windows
 // platforms we target; binary handles are destroyed via the deleter closures
-// above, so no manual lifetime bookkeeping is needed here.
-pub type Deleter<T> = Box<dyn FnMut(T) + Send>;
+// above, so no manual lifetime bookkeeping is needed here. Deleters are
+// `Send + Sync` so they can also carry keep-alive captures (e.g. an
+// `Arc<HandleBox>` pool handle) across wrapper clones.
+pub type Deleter<T> = Box<dyn FnMut(T) + Send + Sync>;
 
 pub type Handle<T> = Arc<HandleBox<T, Deleter<T>>>;
 
-pub fn handle<T: Copy + Default, F: FnMut(T) + Send + 'static>(
+pub fn handle<T: Copy + Default, F: FnMut(T) + Send + Sync + 'static>(
     value: T,
     deleter: F,
 ) -> Handle<T> {
-    Arc::new(HandleBox(Some(value), Box::new(deleter)))
+    Arc::new(HandleBox(
+        Some(value),
+        Box::new(deleter) as Deleter<T>,
+    ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

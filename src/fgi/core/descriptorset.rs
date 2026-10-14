@@ -38,6 +38,11 @@ impl DescriptorSet {
         )?;
         let dev = device.handle();
         let pool_handle = pool.handle();
+        // invariant: keep-alive capture — `pool_shared` is the pool's own
+        // owning Handle (Arc<HandleBox>), mirroring the C++ `[pool = pool]`
+        // by-value capture, so the pool cannot be destroyed (or its wrapper
+        // handle freed) before this set's free runs.
+        let pool_shared = pool.shared();
 
         let layout = shader_module.get_layout();
         let alloc_info = vk::DescriptorSetAllocateInfo {
@@ -57,9 +62,15 @@ impl DescriptorSet {
         Ok(Self {
             descriptor_set: handle(descriptor_set, move |ds: vk::DescriptorSet| {
                 // invariant: same call shape as the C++ — frees back into the
-                // pool, whose HandleBox is captured so the pool cannot be
-                // destroyed before this free runs.
-                let res = unsafe { free_descriptor_sets(dev, pool_handle, 1, [ds].as_mut_ptr()) };
+                // pool, whose owning Handle clone (`pool_shared`, an
+                // Arc<HandleBox>, mirroring the C++ `[pool = pool]` capture)
+                // is moved into this closure so the pool cannot be destroyed
+                // before this free runs; the pool handle is read from that
+                // clone, not from outer scope state.
+                let res = unsafe {
+                    let current_pool = pool_shared.handle();
+                    free_descriptor_sets(dev, current_pool, 1, [ds].as_mut_ptr())
+                };
                 let _ = res;
             }),
         })

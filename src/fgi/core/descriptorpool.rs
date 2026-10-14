@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use ash::vk;
 use ash::vk::Handle as _;
 
@@ -73,5 +75,13 @@ impl DescriptorPool {
     pub fn handle(&self) -> vk::DescriptorPool {
         // invariant: valid while any clone of this DescriptorPool is alive.
         unsafe { self.descriptor_pool.handle() }
+    }
+
+    /// Owning-handle clone for deleter keep-alive: callers whose deleters
+    /// free resources allocated from this pool capture this `Arc` clone so
+    /// pool destruction cannot precede their frees (C++ `[pool = pool]`
+    /// capture equivalent).
+    pub fn shared(&self) -> Handle<vk::DescriptorPool> {
+        Arc::clone(&self.descriptor_pool)
     }
 }

@@ -7,7 +7,7 @@ use ash::vk::Handle as _;
 use crate::fgi::core::{handle, Handle};
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::Posts;
-use crate::fgi::instance::{proc_i, Instance};
+use crate::fgi::instance::Instance;
 
 /// Logical device wrapper mirroring `LSFG::Core::Device`: selects the physical
 /// device by `(vendorID, deviceID)` uuid (with the `0x1463ABAC` "first" vibe
@@ -15,14 +15,19 @@ use crate::fgi::instance::{proc_i, Instance};
 /// exact features chain from the C++ (robustness2.nullDescriptor, 1.3
 /// synchronization2, 1.2 timelineSemaphore + vulkanMemoryModel), and
 /// resolves all device dispatch through `vkGetDeviceProcAddr`.
+///
+/// Drop order is protocol: Rust drops fields in declaration order, so the
+/// device `Handle` (which runs `vkDestroyDevice`) is declared first and the
+/// `Instance` (which runs `vkDestroyInstance`) last — the device must be
+/// destroyed while its instance is still alive.
 #[derive(Clone)]
 pub struct Device {
-    instance: Instance,
     device: Handle<vk::Device>,
     posts: Arc<Posts>,
     physical_device: vk::PhysicalDevice,
     compute_family_idx: u32,
     compute_queue: vk::Queue,
+    instance: Instance,
 }
 
 const REQUIRED_DEVICE_EXTENSIONS: &[&CStr] = &[
@@ -187,11 +192,15 @@ impl Device {
 
         Ok(Self {
             device: handle(device, move |dev: vk::Device| {
-                // invariant: `destroy_device` was resolved against this exact
-                // device; the instance (which owns the loader references the
-                // device is keyed by) is a direct field of this wrapper and
-                // was moved into the deleter's owner chain, so it outlives the
-                // device handle's last use.
+                // invariant: `destroy_device` was resolved via
+                // vkGetDeviceProcAddr against this exact device; it can only
+                // destroy that device. It does NOT capture the Instance: the
+                // device outlives the instance through struct field order
+                // instead — `device` is the first field and `instance` the
+                // last, so `vkDestroyDevice` runs while the instance (and
+                // its loader references) is still alive, then `posts`, and
+                // only afterwards does the Instance drop with
+                // vkDestroyInstance.
                 // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
                 unsafe { destroy_device(dev, std::ptr::null()) };
             }),
@@ -231,11 +240,4 @@ impl Device {
     pub fn instance(&self) -> &Instance {
         &self.instance
     }
-}
-
-/// Probe used by device.rs to ensure the reinterpret-cast parity helpers stay
-/// referenced; Rust treats unused private helpers as lint noise otherwise.
-#[allow(unused)]
-pub(crate) fn _parity_probe(_gipa: ash::vk::PFN_vkGetInstanceProcAddr) {
-    let _ = proc_i as fn(_, _, &CStr) -> Option<ash::vk::PFN_vkFlushMappedMemoryRanges>;
 }

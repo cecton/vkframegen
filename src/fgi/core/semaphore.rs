@@ -1,10 +1,9 @@
-use std::ffi::c_void;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use ash::vk;
 use ash::vk::Handle as _;
 
-use crate::fgi::core::{handle, Deleter, Handle};
+use crate::fgi::core::{handle, Handle};
 use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
@@ -205,10 +204,3 @@ impl Semaphore {
         Ok(res == vk::Result::SUCCESS)
     }
 }
-
-/// Kept for API parity with the reference: the deleter alias used above.
-#[allow(unused)]
-type SemaphoreDeleter = Deleter<vk::Semaphore>;
-
-#[allow(unused)]
-fn _unused(_: *const c_void) {}
