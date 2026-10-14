@@ -404,9 +404,7 @@ impl NextDevice {
         // NULL for "vkSetDeviceLoaderData" via vkGetDeviceProcAddress — that
         // function pointer is only handed out through the VK_LOADER_DATA_CALLBACK
         // node — and a fresh GPA lookup here would destroy the capture.
-        let mut next = device_map()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        let mut next = crate::hooks::lock_tracked(device_map(), "NEXT_DEVICE")
             .get(&(device.as_raw() as isize))
             .copied()
             .unwrap_or_else(NextDevice::unresolved);
@@ -588,9 +586,7 @@ fn passthrough_queue_present(
     device_raw: Option<isize>,
 ) -> vk::Result {
     let chain = device_raw.and_then(|d| {
-        device_map()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        crate::hooks::lock_tracked(device_map(), "NEXT_DEVICE")
             .get(&d)
             .and_then(|n| n.queue_present)
     });
@@ -605,13 +601,59 @@ fn passthrough_queue_present(
 
 fn chain_create_swapchain(device: vk::Device) -> Option<PfnCreateSwapchain> {
     let raw = device.as_raw() as isize;
-    let via_table = device_map()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+    let via_table = crate::hooks::lock_tracked(device_map(), "NEXT_DEVICE")
         .get(&raw)
         .and_then(|n| n.create_swapchain);
     via_table
         .or_else(|| resolve_destroy_via_gpa::<PfnCreateSwapchain>(device, "vkCreateSwapchainKHR"))
+}
+
+static HELD_NOW: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+pub(crate) struct TrackedGuard<T: 'static>(std::sync::MutexGuard<'static, T>, &'static str);
+
+impl<T: 'static> Drop for TrackedGuard<T> {
+    fn drop(&mut self) {
+        if let Ok(mut held) = HELD_NOW.lock() {
+            *held = None;
+        }
+        crate::log_trace!("locks: released {}", self.1);
+    }
+}
+
+impl<T: 'static> std::ops::Deref for TrackedGuard<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: 'static> std::ops::DerefMut for TrackedGuard<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+pub(crate) fn lock_tracked<T: 'static>(m: &'static Mutex<T>, tag: &'static str) -> TrackedGuard<T> {
+    crate::log_info!("locks: try {tag}");
+    let g = match m.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let holder = {
+                let held = HELD_NOW.lock();
+                held.ok()
+                    .and_then(|h| h.as_ref().map(|s| (*s).to_string()))
+                    .unwrap_or_else(|| "(held-now lock poisoned)".to_string())
+            };
+            crate::log_error!("locks: waiting on {tag}; held by {holder:?}");
+            m.lock().unwrap_or_else(|p| p.into_inner())
+        }
+    };
+    if let Ok(mut held) = HELD_NOW.lock() {
+        *held = Some(tag);
+    }
+    TrackedGuard(g, tag)
 }
 
 pub static GLOBAL_NEXT_GIPA: OnceLock<usize> = OnceLock::new();
@@ -724,9 +766,7 @@ pub fn env_disabled() -> bool {
 #[allow(clippy::missing_safety_doc)]
 pub unsafe fn next_gipa_for(raw: vk::Instance, name: *const c_char) -> usize {
     let key = raw.as_raw() as isize;
-    let captured = instance_map()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+    let captured = crate::hooks::lock_tracked(instance_map(), "NEXT_INSTANCE")
         .get(&key)
         .and_then(|next| next.gipa);
     if let Some(gipa) = captured {
@@ -766,9 +806,7 @@ pub unsafe fn next_gipa_for(raw: vk::Instance, name: *const c_char) -> usize {
 #[allow(clippy::missing_safety_doc)]
 pub unsafe fn next_gpa_for(raw: vk::Device, name: *const c_char) -> usize {
     let key = raw.as_raw() as isize;
-    let captured = device_map()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+    let captured = crate::hooks::lock_tracked(device_map(), "NEXT_DEVICE")
         .get(&key)
         .and_then(|next| next.gpa);
     if let Some(gpa) = captured {
@@ -827,9 +865,7 @@ pub fn insert_dev_ctx(raw: isize, ctx: DevCtx) {
 }
 
 pub fn insert_swapchain_ctx(raw: isize, ctx: SwapchainCtx) {
-    let mut guard = swapchain_ctx_map()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = crate::hooks::lock_tracked(swapchain_ctx_map(), "SWAPCHAIN_CTX");
     if guard.insert(raw, ctx).is_some() {
         log_warn!("swapchain ctx {raw:#x} replaced");
     }
@@ -841,16 +877,12 @@ pub fn remove_dev_ctx(raw: isize) {
 }
 
 pub fn remove_swapchain_ctx(raw: isize) {
-    let mut guard = swapchain_ctx_map()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = crate::hooks::lock_tracked(swapchain_ctx_map(), "SWAPCHAIN_CTX");
     guard.remove(&raw);
 }
 
 pub fn hook_table_len() -> usize {
-    instance_map()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+    crate::hooks::lock_tracked(instance_map(), "NEXT_INSTANCE")
         .len()
 }
 
@@ -1356,9 +1388,7 @@ pub unsafe fn hook_vkCreateSwapchainKHR_body(
 
     // DevCtx from device creation; missing it means no framegen for this
     // device — chained create passthrough (rate-limited note).
-    let dev = dev_ctx_map()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+    let dev = crate::hooks::lock_tracked(dev_ctx_map(), "DEV_CTX")
         .get(&raw)
         .copied();
     if !active || dev.is_none() {
@@ -1601,9 +1631,7 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
 
     match present {
         Ok(res) => {
-            if let Some(entry) = swap_states_map()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+            if let Some(entry) = crate::hooks::lock_tracked(swap_states_map(), "SWAP_STATES")
                 .get_mut(&sraw)
             {
                 entry.consecutive_failures = 0;
@@ -1706,9 +1734,7 @@ unsafe fn force_fifo_present_modes(p_next: *const std::ffi::c_void) {
 
 /// Present-path lookup: clone of the registry entry under one lock.
 fn swap_states_for(raw: isize) -> Option<SwapStates> {
-    swap_states_map()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+    crate::hooks::lock_tracked(swap_states_map(), "SWAP_STATES")
         .get(&raw)
         .cloned()
 }
@@ -1736,9 +1762,7 @@ pub unsafe fn hook_vkDestroySwapchainKHR_body(
     // command buffers/semaphores may still be queued on this device when the
     // last present's engine work is in flight.
     if swapchain.as_raw() != 0 {
-        let dev = dev_ctx_map()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        let dev = crate::hooks::lock_tracked(dev_ctx_map(), "DEV_CTX")
             .get(&(device.as_raw() as isize))
             .copied();
         let wait_err = dev
@@ -1760,11 +1784,10 @@ pub unsafe fn hook_vkDestroySwapchainKHR_body(
         retire_swapstates(swapchain.as_raw() as isize);
     }
     let raw = device.as_raw() as isize;
-    let destroy = device_map()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+    let table_next = crate::hooks::lock_tracked(device_map(), "NEXT_DEVICE")
         .get(&raw)
-        .and_then(|n| n.destroy_swapchain)
+        .and_then(|n| n.destroy_swapchain);
+    let destroy = table_next
         .or_else(|| {
             resolve_destroy_via_gpa::<PfnDestroySwapchain>(device, "vkDestroySwapchainKHR")
         });
