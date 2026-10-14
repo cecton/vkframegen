@@ -3,4 +3,9 @@ name = "vkframegen"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "vkframegen_x2"
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
+ash = "0.38"
