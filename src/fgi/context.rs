@@ -276,6 +276,13 @@ impl Context {
 
         // 2. generate the intermediary frames (one cmdBuffer2 per pass),
         // gamma then delta (from i = 4) interleaved per the C++ loop body
+        if in_sem >= 0 && !out_sem.is_empty() && out_sem.len() < ctx.generation_count as usize {
+            crate::log_error!(
+                "fgi: present: engine out-semaphore list too short: {} of {}",
+                out_sem.len(),
+                ctx.generation_count
+            );
+        }
         for pass in 0..ctx.generation_count as usize {
             if in_sem >= 0 {
                 let fd = out_sem.get(pass).copied().unwrap_or(-1);
