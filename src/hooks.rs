@@ -578,14 +578,18 @@ pub struct RateLimiter {
     seen: HashMap<&'static str, u32>,
 }
 
-pub fn rate_limit(name: &'static str, every: u32) -> bool {
-    static LIMITER: OnceLock<Mutex<RateLimiter>> = OnceLock::new();
-    let limiter = LIMITER.get_or_init(|| {
+static LIMITER: OnceLock<Mutex<RateLimiter>> = OnceLock::new();
+
+fn limiter() -> &'static Mutex<RateLimiter> {
+    LIMITER.get_or_init(|| {
         Mutex::new(RateLimiter {
             seen: HashMap::new(),
         })
-    });
-    let mut guard = match limiter.lock() {
+    })
+}
+
+pub fn rate_limit(name: &'static str, every: u32) -> bool {
+    let mut guard = match limiter().lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
     };
@@ -601,13 +605,7 @@ pub fn rate_limit(name: &'static str, every: u32) -> bool {
 /// Success-path companion of `rate_limit`: zero the counter for `name`
 /// (reference `resetLimitN`), so the next failure burst starts counting fresh.
 pub fn rate_limit_success(name: &'static str) {
-    static LIMITER: OnceLock<Mutex<RateLimiter>> = OnceLock::new();
-    let limiter = LIMITER.get_or_init(|| {
-        Mutex::new(RateLimiter {
-            seen: HashMap::new(),
-        })
-    });
-    let mut guard = match limiter.lock() {
+    let mut guard = match limiter().lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
     };
@@ -1732,5 +1730,21 @@ fn name_cstr(name: *const c_char) -> String {
         String::new()
     } else {
         unsafe { CStr::from_ptr(name).to_string_lossy().into_owned() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_limit_success_resets_shared_counter() {
+        let name: &'static str = Box::leak("rate_limit_success_resets_shared_counter".to_string().into_boxed_str());
+        assert!(rate_limit(name, 5));
+        assert!(!rate_limit(name, 5));
+        assert!(!rate_limit(name, 5));
+        rate_limit_success(name);
+        assert!(rate_limit(name, 5));
+        assert!(!rate_limit(name, 5));
     }
 }
