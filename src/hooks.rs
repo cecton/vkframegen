@@ -635,7 +635,6 @@ impl<T: 'static> std::ops::DerefMut for TrackedGuard<T> {
 }
 
 pub(crate) fn lock_tracked<T: 'static>(m: &'static Mutex<T>, tag: &'static str) -> TrackedGuard<T> {
-    crate::log_info!("locks: try {tag}");
     let g = match m.try_lock() {
         Ok(g) => g,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
