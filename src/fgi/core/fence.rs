@@ -6,7 +6,7 @@ use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
 
-/// Vulkan fence wrapper mirroring `LSFG::Core::Fence`.
+/// Vulkan fence wrapper, C++-reference mirror.
 #[derive(Clone)]
 pub struct Fence {
     fence: Handle<vk::Fence>,

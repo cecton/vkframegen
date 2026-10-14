@@ -2,7 +2,7 @@ use std::fmt;
 
 use ash::vk;
 
-/// Vulkan-specific error, mirroring `LSFG::vulkan_error`: carries the failing
+/// Vulkan-specific error, C++-reference mirror: carries the failing
 /// result code plus a contextual message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VulkanError {
@@ -32,7 +32,7 @@ impl fmt::Display for VulkanError {
 
 impl std::error::Error for VulkanError {}
 
-/// Stacked error, mirroring `LSFG::rethrowable_error`: wraps an inner error
+/// Stacked error, C++-reference mirror: wraps an inner error
 /// with additional context on top.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RethrowableError {

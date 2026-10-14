@@ -6,7 +6,7 @@ use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
 
-/// Vulkan sampler wrapper mirroring `LSFG::Core::Sampler`: linear filter,
+/// Vulkan sampler wrapper, C++-reference mirror: linear filter,
 /// mip-linear, chosen address mode + compare op, white/transparent border.
 #[derive(Clone)]
 pub struct Sampler {

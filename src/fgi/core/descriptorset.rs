@@ -15,7 +15,7 @@ use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
 
-/// Descriptor set wrapper mirroring `LSFG::Core::DescriptorSet`, allocated
+/// Descriptor set wrapper, C++-reference mirror, allocated
 /// from the pool using the shader module's set layout, with `bind` and the
 /// `DescriptorSetUpdateBuilder` update flow.
 #[derive(Clone)]
@@ -135,7 +135,7 @@ enum Entry {
     Empty,
 }
 
-/// DescriptorSetUpdateBuilder mirroring `LSFG::Core::DescriptorSetUpdateBuilder`:
+/// DescriptorSetUpdateBuilder, C++-reference mirror:
 /// each `add` contributes write entries whose `pImageInfo`/`pBufferInfo`
 /// allocations stay alive across the batched `vkUpdateDescriptorSets` call
 /// (in C++ via stray `new`s deleted in `build()`; here via owned boxes held

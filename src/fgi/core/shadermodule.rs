@@ -6,8 +6,8 @@ use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
 
-/// SPIR-V module + descriptor set layout wrapper mirroring
-/// `LSFG::Core::ShaderModule`. Bindings are laid out per the descriptorTypes
+/// SPIR-V module + descriptor set layout wrapper, C++-reference mirror.
+/// Bindings are laid out per the descriptorTypes
 /// list: running binding index, descriptorCount 1, COMPUTE stage; `count`
 /// entries expand to `count` consecutive bindings.
 #[derive(Clone)]

@@ -8,7 +8,7 @@ use crate::fgi::core::{handle, Handle};
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::Posts;
 
-/// Vulkan instance wrapper mirroring `LSFG::Core::Instance`, plus the instance
+/// Vulkan instance wrapper, C++-reference mirror, plus the instance
 /// dispatch snapshot it enables.
 #[derive(Clone)]
 pub struct Instance {

@@ -6,7 +6,7 @@ use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
 
-/// Host-visible buffer wrapper mirroring `LSFG::Core::Buffer`: HOST_VISIBLE |
+/// Host-visible buffer wrapper, C++-reference mirror: HOST_VISIBLE |
 /// HOST_COHERENT memory selection, mapped copy of the payload on creation.
 #[derive(Clone)]
 pub struct Buffer {

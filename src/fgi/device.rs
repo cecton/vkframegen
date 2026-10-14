@@ -9,7 +9,7 @@ use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::Posts;
 use crate::fgi::instance::Instance;
 
-/// Logical device wrapper mirroring `LSFG::Core::Device`: selects the physical
+/// Logical device wrapper, C++-reference mirror: selects the physical
 /// device by `(vendorID, deviceID)` uuid (with the `0x1463ABAC` "first" vibe
 /// fallback), takes the last compute-capable queue family, enables the
 /// exact features chain from the C++ (robustness2.nullDescriptor, 1.3

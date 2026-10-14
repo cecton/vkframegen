@@ -8,7 +8,7 @@ use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
 
-/// Vulkan semaphore wrapper mirroring `LSFG::Core::Semaphore`: plain or
+/// Vulkan semaphore wrapper, C++-reference mirror: plain or
 /// timeline (through `VkSemaphoreTypeCreateInfo`) creation plus an opaque-fd
 /// import constructor.
 #[derive(Clone)]

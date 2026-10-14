@@ -21,7 +21,7 @@ fn layout_cell(initial: vk::ImageLayout) -> ImageLayoutCell {
     Arc::new(AtomicU32::new(initial.as_raw() as u32))
 }
 
-/// Vulkan image + backing memory + view, mirroring `LSFG::Core::Image`.
+/// Vulkan image + backing memory + view, C++-reference mirror.
 #[derive(Clone)]
 pub struct Image {
     image: Handle<vk::Image>,

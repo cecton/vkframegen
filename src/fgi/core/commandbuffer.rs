@@ -12,7 +12,7 @@ use crate::fgi::core::fence::Fence;
 use crate::fgi::core::semaphore::Semaphore;
 use crate::fgi::forward::need;
 
-/// Command buffer wrapper mirroring `LSFG::Core::CommandBuffer` with the
+/// Command buffer wrapper, C++-reference mirror, with the
 /// Empty → Recording → Full → Submitted state machine shared mutably across
 /// clones (Arc<AtomicU8>, mirroring the C++ shared_ptr<CommandBufferState>).
 #[derive(Clone)]

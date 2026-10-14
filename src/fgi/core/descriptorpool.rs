@@ -8,7 +8,7 @@ use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
 
-/// Vulkan descriptor pool wrapper mirroring `LSFG::Core::DescriptorPool`
+/// Vulkan descriptor pool wrapper, C++-reference mirror
 /// (FREE_DESCRIPTOR_SET flag, arbitrary 4096-per-type / 16384-set limits as
 /// in the reference).
 #[derive(Clone)]

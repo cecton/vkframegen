@@ -6,7 +6,7 @@ use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
 
-/// Vulkan command pool wrapper mirroring `LSFG::Core::CommandPool`.
+/// Vulkan command pool wrapper, C++-reference mirror.
 #[derive(Clone)]
 pub struct CommandPool {
     command_pool: Handle<vk::CommandPool>,

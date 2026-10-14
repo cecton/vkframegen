@@ -8,7 +8,7 @@ use crate::fgi::core::commandbuffer::CommandBuffer;
 use crate::fgi::core::shadermodule::ShaderModule;
 use crate::fgi::forward::need;
 
-/// Compute pipeline wrapper mirroring `LSFG::Core::Pipeline`: one set layout
+/// Compute pipeline wrapper, C++-reference mirror: one set layout
 /// (from the shader), compute stage entry `"main"`, `bind` on a command
 /// buffer.
 #[derive(Clone)]

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use ash::vk;
 
@@ -7,16 +7,11 @@ use crate::fgi::core::pipeline::Pipeline;
 use crate::fgi::core::shadermodule::ShaderModule;
 use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
+use crate::fgi::pool::lock;
 use crate::fgi::shaders_blob;
 
-fn lock<T>(lock: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
-    lock.lock().map_err(|e| {
-        VulkanError::new(vk::Result::ERROR_UNKNOWN, format!("Shader pool mutex poisoned: {e}"))
-    })
-}
-
-/// Pool of shader modules and pipelines, mirroring `LSFG::Pool::ShaderPool`:
-/// caches by name, retrieving bytecode via the embedded blob module.
+/// Pool of shader modules and pipelines, C++-reference mirror: caches by
+/// name, retrieving bytecode via the embedded blob module.
 #[derive(Default)]
 pub struct ShaderPool {
     shaders: Mutex<HashMap<String, ShaderModule>>,
@@ -35,12 +30,11 @@ impl ShaderPool {
         name: &str,
         types: &[(usize, vk::DescriptorType)],
     ) -> Result<ShaderModule> {
-        {
-            let shaders = lock(&self.shaders)?;
-            if let Some(shader) = shaders.get(name) {
-                return Ok(shader.clone());
-            }
+        let shaders = lock(&self.shaders)?;
+        if let Some(shader) = shaders.get(name) {
+            return Ok(shader.clone());
         }
+        drop(shaders);
 
         let bytecode = shaders_blob::blob(name).ok_or_else(|| {
             VulkanError::new(
@@ -62,12 +56,11 @@ impl ShaderPool {
 
     /// Retrieve a pipeline by name or create it from the matching shader.
     pub fn get_pipeline(&self, device: &Device, name: &str) -> Result<Pipeline> {
-        {
-            let pipelines = lock(&self.pipelines)?;
-            if let Some(pipeline) = pipelines.get(name) {
-                return Ok(pipeline.clone());
-            }
+        let pipelines = lock(&self.pipelines)?;
+        if let Some(pipeline) = pipelines.get(name) {
+            return Ok(pipeline.clone());
         }
+        drop(pipelines);
 
         let shader = self.get_shader(device, name, &[])?;
         let pipeline = Pipeline::new(device, &shader)?;
