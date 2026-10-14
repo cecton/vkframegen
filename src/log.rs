@@ -10,8 +10,8 @@ pub enum Level {
     Trace,
     Debug,
     Info,
-    Error,
     Warn,
+    Error,
 }
 
 impl Level {
@@ -134,6 +134,7 @@ mod tests {
     fn level_filter() {
         assert!(passes(Level::Info, Level::Info));
         assert!(!passes(Level::Debug, Level::Info));
-        assert!(passes(Level::Warn, Level::Error));
+        assert!(passes(Level::Error, Level::Warn));
+        assert!(!passes(Level::Warn, Level::Error));
     }
 }
