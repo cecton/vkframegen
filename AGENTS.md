@@ -41,7 +41,7 @@ No test framework yet. Verify by: `x86_64-linux-gnu-gcc`-free native build of FG
 | `VKFRAMEGEN_LOG` | log destination path (optional; stderr otherwise) |
 | `VKFRAMEGEN_LOG_LEVEL` | `trace/debug/info/warn/error` |
 | `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0 |
-| `VKFRAMEGEN_HDR` | `1` = R8UNORM path, default off (R16G16B16A16 SFLOAT) |
+| `VKFRAMEGEN_HDR` | `1` = R8G8B8A8_UNORM path, default off (R16G16B16A16 SFLOAT) |
 
 ## Rules / conventions
 

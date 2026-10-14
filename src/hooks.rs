@@ -203,7 +203,7 @@ pub struct NextDevice {
         ) -> vk::Result,
     >,
     pub get_device_queue:
-        Option<unsafe extern "system" fn(vk::Device, u32, u32, *mut vk::Queue) -> vk::Result>,
+        Option<unsafe extern "system" fn(vk::Device, u32, u32, *mut vk::Queue)>,
     pub queue_submit: Option<
         unsafe extern "system" fn(
             vk::Queue,

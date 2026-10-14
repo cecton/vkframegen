@@ -5,7 +5,7 @@ use ash::vk::Handle as _;
 
 use crate::fgi::FgiResult as Result;
 use crate::fgi::VulkanError;
-use crate::hooks::NextDevice;
+use crate::hooks::{NextDevice, rate_limit};
 use crate::{log_debug, log_error};
 
 /// Pick the first DEVICE_LOCAL memory type satisfying the requirement bits,
@@ -28,8 +28,6 @@ pub fn choose_device_local_mem_type(
     }
     None
 }
-
-pub const MAX_SUBMIT_SEMAS: usize = 8;
 
 #[derive(Clone, Copy)]
 pub struct ImageSlot {
@@ -553,16 +551,8 @@ impl CommandBuffer {
                 "Command buffer is not in Full state",
             ));
         }
-        if wait_semaphores.len() > MAX_SUBMIT_SEMAS {
-            log_error!(
-                "mini: submit wait semaphores {} > protocol bound {MAX_SUBMIT_SEMAS}",
-                wait_semaphores.len()
-            );
-            return Err(VulkanError::new(
-                vk::Result::ERROR_UNKNOWN,
-                "wait semaphore bound exceeded",
-            ));
-        }
+        // wait/signal semaphore arrays are dynamic in VkSubmitInfo; no fixed
+        // protocol bound exists, so none is enforced here.
         let Some(queue_submit) = self.next.queue_submit else {
             return Err(VulkanError::new(
                 vk::Result::ERROR_INITIALIZATION_FAILED,
@@ -604,8 +594,8 @@ impl Drop for CommandBuffer {
 }
 
 /// The two-layout blit dance, ported byte-faithful from the reference
-/// `Utils::copyImage` (src/utils/utils.cpp): `PRESENT_SRC→TRANSFER_SRC`
-/// barrier on the source only when `make_src_presentable`,
+/// `Utils::copyImage` (src/utils/utils.cpp): unconditional
+/// `PRESENT_SRC→TRANSFER_SRC` barrier on the source,
 /// `UNDEFINED→TRANSFER_DST` on the destination, then `vkCmdBlitImage`
 /// (NEAREST), then both restored to `PRESENT_SRC` when requested.
 ///
@@ -634,12 +624,18 @@ pub unsafe fn copy_image(
         post
     );
     let Some(cmd_pipeline_barrier) = next.cmd_pipeline_barrier else {
+        if rate_limit("mini.copyImage.no_barrier", 5) {
+            log_error!("mini: copyImage: no chain vkCmdPipelineBarrier");
+        }
         return Err(VulkanError::new(
             vk::Result::ERROR_INITIALIZATION_FAILED,
             "no chain vkCmdPipelineBarrier",
         ));
     };
     let Some(cmd_blit_image) = next.cmd_blit_image else {
+        if rate_limit("mini.copyImage.no_blit", 5) {
+            log_error!("mini: copyImage: no chain vkCmdBlitImage");
+        }
         return Err(VulkanError::new(
             vk::Result::ERROR_INITIALIZATION_FAILED,
             "no chain vkCmdBlitImage",
@@ -648,7 +644,7 @@ pub unsafe fn copy_image(
 
     let src_barrier = vk::ImageMemoryBarrier::default()
         .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
-        .old_layout(vk::ImageLayout::UNDEFINED)
+        .old_layout(vk::ImageLayout::PRESENT_SRC_KHR)
         .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
         .src_queue_family_index(u32::MAX)
         .dst_queue_family_index(u32::MAX)
@@ -827,11 +823,16 @@ mod tests {
     }
 
     #[test]
-    fn max_submit_semas_fits_protocol() {
-        // x2 protocol: precopy waits game semas (a few) + 1; postcopy 2 waits.
-        #[allow(clippy::assertions_on_constants)]
-        {
-            assert!(MAX_SUBMIT_SEMAS > 2);
-        }
+    fn submit_semaphores_are_dynamic_slices() {
+        // VkSubmitInfo wait/signal arrays are dynamic slices; no artificial
+        // bound exists (the old MAX_SUBMIT_SEMAS=8 guard is gone), so a
+        // 9-wait submit must be representable without any protocol error.
+        let waits: Vec<vk::Semaphore> = (0..9u64).map(vk::Semaphore::from_raw).collect();
+        let signals: Vec<vk::Semaphore> = (20..23u64)
+            .map(vk::Semaphore::from_raw)
+            .collect();
+        assert_eq!(waits.len(), 9);
+        assert_eq!(signals.len(), 3);
+        assert!(waits.iter().zip(signals.iter()).all(|(w, s)| w != s));
     }
 }

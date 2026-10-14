@@ -9,7 +9,7 @@ use crate::devctx::{MULTIPLIER, X2_OUTS, device_uuid_for, engine_flow_scale};
 use crate::fgi as engine;
 use crate::fgi::FgiResult as Result;
 use crate::fgi::VulkanError;
-use crate::hooks::{DevCtx, env_disabled};
+use crate::hooks::{DevCtx, env_disabled, rate_limit};
 use crate::layer;
 use crate::mini;
 use crate::{log_debug, log_error, log_info, log_trace};
@@ -57,6 +57,26 @@ pub fn swap_ok(res: vk::Result) -> Result<()> {
     } else {
         Err(VulkanError::new(res, "swapchain operation failed"))
     }
+}
+
+/// Unwrap a slot semaphore handle loudly: a missing slot would silently
+/// submit/present a NULL semaphore (host-visible UB), so it is a hard error.
+pub fn unwrap_sema(
+    slot: &Option<mini::Semaphore>,
+    what: &'static str,
+) -> Result<vk::Semaphore> {
+    slot.as_ref()
+        .map(|s| s.handle())
+        .ok_or_else(|| {
+            let e = VulkanError::new(
+                vk::Result::ERROR_INITIALIZATION_FAILED,
+                format!("swapctx: {what} semaphore handle missing"),
+            );
+            if rate_limit("swapctx.missing_sema", 5) {
+                log_error!("{e}");
+            }
+            e
+        })
 }
 
 type OptSem = Option<mini::Semaphore>;
@@ -327,14 +347,14 @@ impl SwapState {
             self.pass_infos[idx].pre_copy_semaphores[1].as_ref().map(|s| s.handle())
         });
         let waits = pre_copy_waits(game_render_semaphores, frame_idx, prev_pre_copy_semaphore);
-        let signal0 = self.pass_infos[si].pre_copy_semaphores[0]
-            .as_ref()
-            .map(|s| s.handle())
-            .unwrap_or_default();
-        let signal1 = self.pass_infos[si].pre_copy_semaphores[1]
-            .as_ref()
-            .map(|s| s.handle())
-            .unwrap_or_default();
+        let signal0 = unwrap_sema(
+            &self.pass_infos[si].pre_copy_semaphores[0],
+            "pre_copy[0] signal",
+        )?;
+        let signal1 = unwrap_sema(
+            &self.pass_infos[si].pre_copy_semaphores[1],
+            "pre_copy[1] signal",
+        )?;
         let signals = [signal0, signal1];
         pre_copy_buf.submit(graphics_queue, &waits, &signals)?;
         self.pass_infos[si].pre_copy_buf = Some(pre_copy_buf);
@@ -354,32 +374,39 @@ impl SwapState {
             self.pass_infos[si].acquire_semaphores[i] =
                 Some(unsafe { mini::Semaphore::plain(next, device) }?);
             let Some(acquire_next_image) = next.acquire_next_image else {
-                log_error!("swapctx: no chain vkAcquireNextImageKHR");
+                if rate_limit("swapctx.no_acquire_fn", 5) {
+                    log_error!("swapctx: no chain vkAcquireNextImageKHR");
+                }
                 return Err(VulkanError::new(
                     vk::Result::ERROR_INITIALIZATION_FAILED,
                     "no chain vkAcquireNextImageKHR",
                 ));
             };
             let mut image_idx: u32 = 0;
+            let acquire_sema = unwrap_sema(
+                &self.pass_infos[si].acquire_semaphores[i],
+                "acquire wait",
+            )?;
             let ares = unsafe {
                 acquire_next_image(
                     device,
                     swapchain,
                     u64::MAX,
-                    self.pass_infos[si].acquire_semaphores[i]
-                        .as_ref()
-                        .map(|s| s.handle())
-                        .unwrap_or_default(),
+                    acquire_sema,
                     vk::Fence::null(),
                     &mut image_idx,
                 )
             };
             if ares != vk::Result::SUCCESS && ares != vk::Result::SUBOPTIMAL_KHR {
-                log_error!("swapctx: vkAcquireNextImageKHR failed: {ares:?}");
+                if rate_limit("swapctx.acquire_failed", 5) {
+                    log_error!("swapctx: vkAcquireNextImageKHR failed: {ares:?}");
+                }
                 return Err(VulkanError::new(ares, "Failed to acquire next swapchain image"));
             }
             if image_idx >= images_len {
-                log_error!("swapctx: acquired image idx {image_idx} out of range ({images_len})");
+                if rate_limit("swapctx.acquire_idx_range", 5) {
+                    log_error!("swapctx: acquired image idx {image_idx} out of range ({images_len})");
+                }
                 return Err(VulkanError::new(
                     vk::Result::ERROR_UNKNOWN,
                     "acquired image out of range",
@@ -412,37 +439,37 @@ impl SwapState {
             }?;
             post_copy_buf.end()?;
 
-            let wait0 = self.pass_infos[si].acquire_semaphores[i]
-                .as_ref()
-                .map(|s| s.handle())
-                .unwrap_or_default();
-            let wait1 = self.pass_infos[si].render_semaphores[i]
-                .as_ref()
-                .map(|s| s.handle())
-                .unwrap_or_default();
+            let wait0 = unwrap_sema(
+                &self.pass_infos[si].acquire_semaphores[i],
+                "post_copy wait0 (acquire)",
+            )?;
+            let wait1 = unwrap_sema(
+                &self.pass_infos[si].render_semaphores[i],
+                "post_copy wait1 (render)",
+            )?;
             let waits = [wait0, wait1];
-            let sig0 = self.pass_infos[si].post_copy_semaphores[i]
-                .as_ref()
-                .map(|s| s.handle())
-                .unwrap_or_default();
-            let sig1 = self.pass_infos[si].prev_post_copy_semaphores[i]
-                .as_ref()
-                .map(|s| s.handle())
-                .unwrap_or_default();
+            let sig0 = unwrap_sema(
+                &self.pass_infos[si].post_copy_semaphores[i],
+                "post_copy signal0",
+            )?;
+            let sig1 = unwrap_sema(
+                &self.pass_infos[si].prev_post_copy_semaphores[i],
+                "post_copy signal1 (prev)",
+            )?;
             let signals = [sig0, sig1];
             post_copy_buf.submit(graphics_queue, &waits, &signals)?;
             self.pass_infos[si].post_copy_bufs[i] = Some(post_copy_buf);
 
             // 5. present swapchain image
-            let mut wait_semaphores = vec![self.pass_infos[si].post_copy_semaphores[i]
-                .as_ref()
-                .map(|s| s.handle())
-                .unwrap_or_default()];
+            let mut wait_semaphores = vec![unwrap_sema(
+                &self.pass_infos[si].post_copy_semaphores[i],
+                "present wait (post_copy)",
+            )?];
             if i != 0 {
-                wait_semaphores.extend(self.pass_infos[si].prev_post_copy_semaphores
-                    [i - 1]
-                    .as_ref()
-                    .map(|s| s.handle()));
+                wait_semaphores.push(unwrap_sema(
+                    &self.pass_infos[si].prev_post_copy_semaphores[i - 1],
+                    "present wait (prev_post_copy serial)",
+                )?);
             }
 
             let present_indices = [image_idx];
@@ -455,7 +482,9 @@ impl SwapState {
                 present_info.p_next = p_next;
             }
             let Some(queue_present) = next.queue_present else {
-                log_error!("swapctx: no chain vkQueuePresentKHR");
+                if rate_limit("swapctx.no_present_fn", 5) {
+                    log_error!("swapctx: no chain vkQueuePresentKHR");
+                }
                 return Err(VulkanError::new(
                     vk::Result::ERROR_INITIALIZATION_FAILED,
                     "no chain vkQueuePresentKHR",
@@ -463,17 +492,18 @@ impl SwapState {
             };
             let pres = unsafe { queue_present(queue, &present_info) };
             if pres != vk::Result::SUCCESS && pres != vk::Result::SUBOPTIMAL_KHR {
-                log_error!("swapctx: QueuePresentKHR failed: {pres:?}");
+                if rate_limit("swapctx.present_failed", 5) {
+                    log_error!("swapctx: QueuePresentKHR failed: {pres:?}");
+                }
                 return Err(VulkanError::new(pres, "Failed to present swapchain image"));
             }
         }
 
         // 6. present actual next frame (the game's real frame)
-        let last_prev_post_copy_semaphore = self.pass_infos[si].prev_post_copy_semaphores
-            [X2_OUTS - 1]
-            .as_ref()
-            .map(|s| s.handle())
-            .unwrap_or_default();
+        let last_prev_post_copy_semaphore = unwrap_sema(
+            &self.pass_infos[si].prev_post_copy_semaphores[X2_OUTS - 1],
+            "final present wait (last prev_post_copy)",
+        )?;
         let wait_semaphores = [last_prev_post_copy_semaphore];
         let present_indices = [present_idx];
         let present_info = vk::PresentInfoKHR::default()
@@ -481,7 +511,9 @@ impl SwapState {
             .swapchains(std::slice::from_ref(&swapchain))
             .image_indices(&present_indices);
         let Some(queue_present) = next.queue_present else {
-            log_error!("swapctx: no chain vkQueuePresentKHR (final present)");
+            if rate_limit("swapctx.no_present_fn_final", 5) {
+                log_error!("swapctx: no chain vkQueuePresentKHR (final present)");
+            }
             return Err(VulkanError::new(
                 vk::Result::ERROR_INITIALIZATION_FAILED,
                 "no chain vkQueuePresentKHR (final present)",
@@ -489,7 +521,9 @@ impl SwapState {
         };
         let res = unsafe { queue_present(queue, &present_info) };
         if res != vk::Result::SUCCESS && res != vk::Result::SUBOPTIMAL_KHR {
-            log_error!("swapctx: final QueuePresentKHR failed: {res:?}");
+            if rate_limit("swapctx.present_failed_final", 5) {
+                log_error!("swapctx: final QueuePresentKHR failed: {res:?}");
+            }
             return Err(VulkanError::new(res, "Failed to present swapchain image"));
         }
 

@@ -216,9 +216,14 @@ pub unsafe fn build_dev_ctx(
     })?;
 
     let mut queue = vk::Queue::null();
-    let res = unsafe { get_device_queue(device, graphics_family, 0, &mut queue) };
-    if res != vk::Result::SUCCESS || queue == vk::Queue::null() {
-        return Err(VulkanError::new(res, "vkGetDeviceQueue failed for graphics queue"));
+    // vkGetDeviceQueue is a void command: the loader never returns an error,
+    // so the only observable failure is a null queue handle.
+    unsafe { get_device_queue(device, graphics_family, 0, &mut queue) };
+    if queue == vk::Queue::null() {
+        return Err(VulkanError::new(
+            vk::Result::ERROR_INITIALIZATION_FAILED,
+            "vkGetDeviceQueue returned a null graphics queue",
+        ));
     }
     let res = unsafe { set_loader_data(device, queue.as_raw() as *mut std::ffi::c_void) };
     if res != vk::Result::SUCCESS {
