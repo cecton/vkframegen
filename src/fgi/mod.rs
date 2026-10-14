@@ -11,6 +11,7 @@ pub mod utils;
 
 pub use context::{
     Context, FdClaim, create_context, delete_context, finalize, initialize, present_context,
+    wait_idle,
 };
 pub use device::Device;
 pub use error::{Result as FgiResult, VulkanError};

@@ -344,6 +344,10 @@ struct EngineState {
     flow_scale: f32,
     is_hdr: bool,
     next_id: i32,
+    // keeps libvulkan mapped for the engine lifetime: every dispatch pointer
+    // above was resolved through this loader; dropping it dlcloses the
+    // library when no other user holds it (standalone harnesses, benches)
+    _entry: ash::Entry,
 }
 
 impl EngineState {
@@ -428,6 +432,7 @@ fn build_state(
         flow_scale,
         is_hdr: hdr,
         next_id: 1,
+        _entry: entry,
     })
 }
 
@@ -538,6 +543,11 @@ impl FdClaim {
         }
     }
 
+    /// No fd: the `-1` sentinel (present without input/output semaphores).
+    pub const fn none() -> Self {
+        Self(None)
+    }
+
     pub(crate) const fn is_some(&self) -> bool {
         self.0.is_some()
     }
@@ -631,6 +641,18 @@ pub fn delete_context(id: i32) -> Result<()> {
     device_wait_idle(&state.device)?;
     state.contexts.remove(&id);
     Ok(())
+}
+
+/// Block until the engine device is idle (benchmark/teardown helper).
+pub fn wait_idle() -> Result<()> {
+    let engine = engine_lock()?;
+    let Some(state) = engine.as_ref() else {
+        return Err(VulkanError::new(
+            vk::Result::ERROR_INITIALIZATION_FAILED,
+            NOT_INITIALIZED,
+        ));
+    };
+    device_wait_idle(&state.device)
 }
 
 /// Deinitialize the engine (v3.1p `finalize`): device wait idle, then drop

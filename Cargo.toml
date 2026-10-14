@@ -9,3 +9,18 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ash = "0.38"
+
+[dev-dependencies]
+criterion = "0.8.2"
+
+[[bench]]
+name = "engine"
+harness = false
+
+[[bench]]
+name = "layer"
+harness = false
+
+[[bench]]
+name = "present"
+harness = false
