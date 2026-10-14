@@ -1,0 +1,5 @@
+158:            mini::Image::export_new(
+171:            mini::Image::export_new(
+189:                    mini::Image::export_new(
+424:                .wait_semaphores(&wait_semaphores)
+451:            .wait_semaphores(&wait_semaphores)

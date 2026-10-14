@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, CString, c_char};
 use std::sync::{Mutex, OnceLock};
 
 use crate::layer;
@@ -202,7 +202,8 @@ pub struct NextDevice {
             *mut std::ffi::c_int,
         ) -> vk::Result,
     >,
-    pub get_device_queue: Option<unsafe extern "system" fn(vk::Device, u32, u32, *mut vk::Queue)>,
+    pub get_device_queue:
+        Option<unsafe extern "system" fn(vk::Device, u32, u32, *mut vk::Queue) -> vk::Result>,
     pub queue_submit: Option<
         unsafe extern "system" fn(
             vk::Queue,
@@ -290,10 +291,123 @@ impl NextDevice {
 
 #[derive(Clone, Copy)]
 pub struct DevCtx {
+    pub device: vk::Device,
     pub next: NextDevice,
     pub physical_device: vk::PhysicalDevice,
     pub graphics_queue: vk::Queue,
     pub graphics_family: u32,
+    /// frozen physical-device memory properties (instance-level query, snapshotted
+    /// at device-create time); used by the mini image allocator
+    pub pd_mem_props: vk::PhysicalDeviceMemoryProperties,
+}
+
+impl std::fmt::Debug for DevCtx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut ds = f.debug_struct("DevCtx");
+        ds.field("device_raw", &self.device.as_raw())
+            .field("physical_device_raw", &self.physical_device.as_raw())
+            .field("graphics_family", &self.graphics_family)
+            .field("graphics_queue_raw", &self.graphics_queue.as_raw());
+        ds.finish()
+    }
+}
+
+impl std::fmt::Debug for NextDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let fields = [
+            ("gpa", self.gpa.is_some()),
+            ("create_swapchain", self.create_swapchain.is_some()),
+            ("queue_present", self.queue_present.is_some()),
+            ("destroy_swapchain", self.destroy_swapchain.is_some()),
+            ("get_swapchain_images", self.get_swapchain_images.is_some()),
+            ("allocate_cmd", self.allocate_cmd.is_some()),
+            ("free_cmd", self.free_cmd.is_some()),
+            ("begin_cmd", self.begin_cmd.is_some()),
+            ("end_cmd", self.end_cmd.is_some()),
+            ("create_cmd_pool", self.create_cmd_pool.is_some()),
+            ("destroy_cmd_pool", self.destroy_cmd_pool.is_some()),
+            ("create_image", self.create_image.is_some()),
+            ("destroy_image", self.destroy_image.is_some()),
+            ("image_mem_reqs", self.image_mem_reqs.is_some()),
+            ("bind_image_mem", self.bind_image_mem.is_some()),
+            ("allocate_memory", self.allocate_memory.is_some()),
+            ("free_memory", self.free_memory.is_some()),
+            ("get_memory_fd", self.get_memory_fd.is_some()),
+            ("create_semaphore", self.create_semaphore.is_some()),
+            ("destroy_semaphore", self.destroy_semaphore.is_some()),
+            ("get_semaphore_fd", self.get_semaphore_fd.is_some()),
+            ("get_device_queue", self.get_device_queue.is_some()),
+            ("queue_submit", self.queue_submit.is_some()),
+            ("cmd_pipeline_barrier", self.cmd_pipeline_barrier.is_some()),
+            ("cmd_blit_image", self.cmd_blit_image.is_some()),
+            ("acquire_next_image", self.acquire_next_image.is_some()),
+            ("set_device_loader_data", self.set_device_loader_data.is_some()),
+        ];
+        f.debug_struct("NextDevice")
+            .field("resolved", &fields)
+            .finish()
+    }
+}
+
+fn dev_proc(gpa: PfnGdpa, device: vk::Device, name: &str) -> *const std::ffi::c_void {
+    let cname = match CString::new(name) {
+        Ok(c) => c,
+        Err(_) => return std::ptr::null(),
+    };
+    let p = unsafe { gpa(device, cname.as_ptr()) };
+    if p.is_null() {
+        log_warn!("NextDevice: no function pointer for {name}");
+    }
+    p
+}
+
+impl NextDevice {
+    /// Resolve the full next-layer device function table through the captured
+    /// `vkGetDeviceProcAddress` for a device. Missing pointers stay `None`
+    /// and every consumer must guard for them.
+    pub fn resolve_all(device: vk::Device, gpa: PfnGdpa) -> NextDevice {
+        let mut next = NextDevice::unresolved();
+        macro_rules! f {
+            ($field:ident, $name:literal) => {
+                let p = dev_proc(gpa, device, $name);
+                next.$field = if p.is_null() {
+                    None
+                } else {
+                    Some(unsafe {
+                        std::mem::transmute_copy::<*const std::ffi::c_void, _>(&p)
+                    })
+                };
+            };
+        }
+        f! { gpa, "vkGetDeviceProcAddr" }
+        f! { create_swapchain, "vkCreateSwapchainKHR" }
+        f! { queue_present, "vkQueuePresentKHR" }
+        f! { destroy_swapchain, "vkDestroySwapchainKHR" }
+        f! { get_swapchain_images, "vkGetSwapchainImagesKHR" }
+        f! { allocate_cmd, "vkAllocateCommandBuffers" }
+        f! { free_cmd, "vkFreeCommandBuffers" }
+        f! { begin_cmd, "vkBeginCommandBuffer" }
+        f! { end_cmd, "vkEndCommandBuffer" }
+        f! { create_cmd_pool, "vkCreateCommandPool" }
+        f! { destroy_cmd_pool, "vkDestroyCommandPool" }
+        f! { create_image, "vkCreateImage" }
+        f! { destroy_image, "vkDestroyImage" }
+        f! { image_mem_reqs, "vkGetImageMemoryRequirements" }
+        f! { bind_image_mem, "vkBindImageMemory" }
+        f! { allocate_memory, "vkAllocateMemory" }
+        f! { free_memory, "vkFreeMemory" }
+        f! { get_memory_fd, "vkGetMemoryFdKHR" }
+        f! { create_semaphore, "vkCreateSemaphore" }
+        f! { destroy_semaphore, "vkDestroySemaphore" }
+        f! { get_semaphore_fd, "vkGetSemaphoreFdKHR" }
+        f! { get_device_queue, "vkGetDeviceQueue" }
+        f! { queue_submit, "vkQueueSubmit" }
+        f! { cmd_pipeline_barrier, "vkCmdPipelineBarrier" }
+        f! { cmd_blit_image, "vkCmdBlitImage" }
+        f! { acquire_next_image, "vkAcquireNextImageKHR" }
+        f! { set_device_loader_data, "vkSetDeviceLoaderData" }
+        next
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -316,7 +430,7 @@ fn instance_map() -> &'static Mutex<HashMap<isize, NextInstance>> {
     NEXT_INSTANCE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn device_map() -> &'static Mutex<HashMap<isize, NextDevice>> {
+pub fn device_map() -> &'static Mutex<HashMap<isize, NextDevice>> {
     NEXT_DEVICE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -364,7 +478,7 @@ pub fn instance_fn(name: &str) -> Option<usize> {
 }
 
 pub fn device_fn(name: &str) -> Option<usize> {
-    if !layer::read().enabled {
+    if !layer::read().enabled || env_disabled() {
         return None;
     }
     match name {
@@ -384,6 +498,14 @@ pub fn destroy_fn(name: &str) -> Option<usize> {
         "vkDestroyDevice" => Some(hook_vkDestroyDevice_inner as PfnDestroyDevice as usize),
         _ => None,
     }
+}
+
+/// Re-entrancy guard: while the fgi engine is initializing/creating its
+/// contexts it sets `VKFRAMEGEN_DISABLE=1` (reference protocol: `DISABLE_LSFG`);
+/// every hook path then falls back to passthrough so the engine's own Vulkan
+/// objects are never intercepted.
+pub fn env_disabled() -> bool {
+    std::env::var("VKFRAMEGEN_DISABLE").ok().as_deref() == Some("1")
 }
 
 #[allow(clippy::missing_safety_doc)]
@@ -729,6 +851,9 @@ pub unsafe fn hook_vkCreateInstance_body(
         } else {
             log_info!("instance {raw:#x} created inert");
         }
+        if enabled && !env_disabled() {
+            unsafe { crate::devctx::capture_pd_fns(gipa as usize, instance) };
+        }
         register_instance(raw as isize, table);
     }
     res
@@ -789,6 +914,14 @@ fn hook_vkCreateDevice_body(
             log_info!("device {raw:#x} created active");
         } else {
             log_info!("device {raw:#x} created inert");
+        }
+        if enabled && !env_disabled() {
+            let device = unsafe { *p_device };
+            if unsafe { crate::devctx::build_dev_ctx(device, physical_device, info) }.is_err() {
+                log_error!(
+                    "vkCreateDevice: devctx build failed for {raw:#x}; no framegen on this device"
+                );
+            }
         }
     }
     res
