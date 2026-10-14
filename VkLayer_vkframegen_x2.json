@@ -1,0 +1,16 @@
+{
+  "file_format_version": "1.0.0",
+  "layer": {
+    "name": "VK_LAYER_vkframegen_x2",
+    "type": "GLOBAL",
+    "api_version": "1.4.313",
+    "library_path": "/home/cecile/repos/vkframegen/target/release/libvkframegen_x2.so",
+    "implementation_version": "1",
+    "description": "VkFrameGen x2 frame generation layer",
+    "functions": {
+      "vkGetInstanceProcAddr": "layer_vkGetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "layer_vkGetDeviceProcAddr"
+    },
+    "disable_environment": { "VKFRAMEGEN_DISABLE": "1" }
+  }
+}

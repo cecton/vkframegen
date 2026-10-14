@@ -1,0 +1,116 @@
+use std::ffi::CStr;
+use std::os::raw::c_char;
+use std::sync::{Mutex, OnceLock};
+
+use ash::vk::{self, Handle as _};
+
+use crate::config::Config;
+
+static CFG: OnceLock<Config> = OnceLock::new();
+static PANIC_LOGGED: Mutex<u8> = Mutex::new(0);
+
+pub fn read() -> &'static Config {
+    CFG.get_or_init(|| {
+        crate::log::init();
+        let cfg = Config::from_env();
+        if cfg.enabled {
+            crate::log_info!(
+                "config: active (flow_scale={:?}, hdr={:?})",
+                cfg.flow_scale,
+                cfg.hdr
+            );
+        } else {
+            crate::log_info!("config: inert");
+        }
+        cfg
+    })
+}
+
+fn log_panic_once(ctx: &str) {
+    if let Ok(mut seen) = PANIC_LOGGED.lock() {
+        *seen |= 1;
+        crate::log_error!("panic recovered in {ctx}; returning null/0, continuing passthrough");
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn layer_vkGetInstanceProcAddr(
+    instance: vk::Instance,
+    name: *const c_char,
+) -> *const std::ffi::c_void {
+    let un = std::panic::catch_unwind(|| layer_get_instance_proc_addr(instance, name));
+    match un {
+        Ok(f) => f,
+        Err(_) => {
+            log_panic_once("layer_vkGetInstanceProcAddr");
+            std::ptr::null()
+        }
+    }
+}
+
+fn layer_get_instance_proc_addr(
+    instance: vk::Instance,
+    name: *const c_char,
+) -> *const std::ffi::c_void {
+    if name.is_null() {
+        crate::log_warn!("layer_vkGetInstanceProcAddr: null pName");
+        return std::ptr::null();
+    }
+    if instance.as_raw() == 0 {
+        crate::log_debug!(
+            "layer_vkGetInstanceProcAddr: null instance for {name:?} (pre-instance query, valid per spec)"
+        );
+    }
+    let lookup = unsafe { CStr::from_ptr(name) }
+        .to_string_lossy()
+        .into_owned();
+    crate::log_trace!("layer_vkGetInstanceProcAddr({instance:?}, {name:?})");
+    let forward = |f: Option<usize>| {
+        let addr = f.unwrap_or_else(|| unsafe { crate::hooks::next_gipa_for(instance, name) });
+        addr as isize as *const std::ffi::c_void
+    };
+    if !read().enabled {
+        return forward(crate::hooks::instance_fn(&lookup));
+    }
+    forward(crate::hooks::instance_fn(&lookup))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn layer_vkGetDeviceProcAddr(
+    device: vk::Device,
+    name: *const c_char,
+) -> *const std::ffi::c_void {
+    let un = std::panic::catch_unwind(|| layer_get_device_proc_addr(device, name));
+    match un {
+        Ok(f) => f,
+        Err(_) => {
+            log_panic_once("layer_vkGetDeviceProcAddr");
+            std::ptr::null()
+        }
+    }
+}
+
+fn layer_get_device_proc_addr(device: vk::Device, name: *const c_char) -> *const std::ffi::c_void {
+    if name.is_null() {
+        crate::log_warn!("layer_vkGetDeviceProcAddr: null pName");
+        return std::ptr::null();
+    }
+    if device.as_raw() == 0 {
+        crate::log_warn!(
+            "layer_vkGetDeviceProcAddr: null device querying {:?}",
+            unsafe { CStr::from_ptr(name) }
+        );
+    }
+    let lookup = unsafe { CStr::from_ptr(name) }
+        .to_string_lossy()
+        .into_owned();
+    crate::log_trace!("layer_vkGetDeviceProcAddr({device:?}, {name:?})");
+    let forward = |f: Option<usize>| {
+        let addr = f.unwrap_or_else(|| unsafe { crate::hooks::next_gpa_for(device, name) });
+        addr as isize as *const std::ffi::c_void
+    };
+    if !read().enabled {
+        return forward(crate::hooks::device_fn(&lookup));
+    }
+    forward(crate::hooks::device_fn(&lookup))
+}
