@@ -365,12 +365,55 @@ fn dev_proc(gpa: PfnGdpa, device: vk::Device, name: &str) -> *const std::ffi::c_
     p
 }
 
+/// True when `p` points into an executable memory mapping of this process
+/// (per /proc/self/maps). Used to sanity-check captured loader callbacks;
+/// unreadable maps means we cannot tell, so we assume the pointer is valid.
+fn fn_ptr_mapped(p: *const ()) -> bool {
+    if p.is_null() {
+        return false;
+    }
+    let addr = p as usize;
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
+        return true;
+    };
+    for line in maps.lines() {
+        let Some(sp) = line.find(' ') else {
+            continue;
+        };
+        let range = &line[..sp];
+        let Some((start, end)) = range.split_once('-') else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (
+            usize::from_str_radix(start, 16),
+            usize::from_str_radix(end, 16),
+        ) else {
+            continue;
+        };
+        if start <= addr && addr < end {
+            let fields = line.split(' ').collect::<Vec<_>>();
+            return fields.get(1).is_some_and(|perms| perms.contains('x'));
+        }
+    }
+    false
+}
+
 impl NextDevice {
     /// Resolve the full next-layer device function table through the captured
     /// `vkGetDeviceProcAddress` for a device. Missing pointers stay `None`
     /// and every consumer must guard for them.
     pub fn resolve_all(device: vk::Device, gpa: PfnGdpa) -> NextDevice {
-        let mut next = NextDevice::unresolved();
+        // Seed from the already-captured table (registered during vkCreateDevice)
+        // so values that only exist in the pNext chain survive: the loader returns
+        // NULL for "vkSetDeviceLoaderData" via vkGetDeviceProcAddress — that
+        // function pointer is only handed out through the VK_LOADER_DATA_CALLBACK
+        // node — and a fresh GPA lookup here would destroy the capture.
+        let mut next = device_map()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(device.as_raw() as isize))
+            .copied()
+            .unwrap_or_else(NextDevice::unresolved);
         macro_rules! f {
             ($field:ident, $name:literal) => {
                 let p = dev_proc(gpa, device, $name);
@@ -407,7 +450,16 @@ impl NextDevice {
         f! { cmd_pipeline_barrier, "vkCmdPipelineBarrier" }
         f! { cmd_blit_image, "vkCmdBlitImage" }
         f! { acquire_next_image, "vkAcquireNextImageKHR" }
-        f! { set_device_loader_data, "vkSetDeviceLoaderData" }
+        // SetDeviceLoaderData is captured from the pNext VK_LOADER_DATA_CALLBACK
+        // node (see capture_device_link); seeds via device_map above. Never
+        // overwrite an existing capture — GPA lookup for this name returns NULL.
+        // Validate the capture: a pointer that is not in an executable mapping
+        // cannot be called (e.g. a malformed or corrupted chain); fall back to
+        // the GPA path instead of risking an unmapped-call crash.
+        if next.set_device_loader_data.is_none_or(|f| !fn_ptr_mapped(f as *const ())) {
+            next.set_device_loader_data = None;
+            f! { set_device_loader_data, "vkSetDeviceLoaderData" }
+        }
         next
     }
 }
@@ -916,6 +968,12 @@ pub fn capture_device_link(info: &vk::DeviceCreateInfo<'_>) -> Option<NextDevice
         let node = unsafe { &*p };
         if node.s_type == vk::StructureType::LOADER_DEVICE_CREATE_INFO {
             let hdr = unsafe { p.cast::<RawLinkHeader>().read() };
+            log_debug!(
+                "capture_device_link: node s_type={} function={} u={:#x}",
+                node.s_type.as_raw(),
+                hdr.function,
+                hdr.u as usize
+            );
             if hdr.function == VK_LAYER_LINK_INFO {
                 let link = hdr.u.cast::<RawDeviceLink>();
                 if link.is_null() {
@@ -944,9 +1002,16 @@ pub fn capture_device_link(info: &vk::DeviceCreateInfo<'_>) -> Option<NextDevice
                     });
                 }
             } else if hdr.function == VK_LOADER_DATA_CALLBACK {
-                let pfn = hdr.u.cast::<unsafe extern "system" fn(vk::Device, *mut std::ffi::c_void) -> vk::Result>();
-                if !pfn.is_null() {
-                    set_loader_data = Some(unsafe { *pfn });
+                // The union in VK_LAYER_DEVICE_CREATE_INFO(VK_LOADER_DATA_CALLBACK)
+                // holds the pfnSetDeviceLoaderData pointer directly; it must not
+                // be dereferenced (reference reader loads the member as-is).
+                if !hdr.u.is_null() {
+                    set_loader_data = Some(unsafe {
+                        std::mem::transmute::<
+                            *const std::ffi::c_void,
+                            unsafe extern "system" fn(vk::Device, *mut std::ffi::c_void) -> vk::Result,
+                        >(hdr.u)
+                    });
                 }
             }
             if next.is_some() && set_loader_data.is_some() {
