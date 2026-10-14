@@ -152,14 +152,21 @@ impl Posts {
         f
     }
 
-    /// Load the device-level subset against `device`.
-    #[allow(clippy::field_reassign_with_default)]
-    pub fn load_device_level(gdpa: vk::PFN_vkGetDeviceProcAddr, device: vk::Device) -> Self {
+    /// Load the device-level subset against `device`, layered on top of
+    /// `instance_posts` (volk pattern): device resolution starts from the
+    /// instance-level table so instance-level slots (physical-device queries,
+    /// create/destroy device & instance) survive the merge; overlap resolves
+    /// to the device-level pointer.
+    pub fn load_device_level(
+        instance_posts: Self,
+        gdpa: vk::PFN_vkGetDeviceProcAddr,
+        device: vk::Device,
+    ) -> Self {
         // invariant: each slot's raw proc address comes from
         // vkGetDeviceProcAddr against the freshly created device; a null
         // address resolves to a `None` slot that `need()` turns into a loud
         // error at use time.
-        let mut f = Self::default();
+        let mut f = instance_posts;
         f.create_image = proc_of(unsafe { gdpa(device, c"vkCreateImage".as_ptr()) });
         f.destroy_image = proc_of(unsafe { gdpa(device, c"vkDestroyImage".as_ptr()) });
         f.allocate_memory = proc_of(unsafe { gdpa(device, c"vkAllocateMemory".as_ptr()) });

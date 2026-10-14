@@ -171,7 +171,9 @@ impl Device {
         }
 
         let gdpa = instance.get_device_proc_addr_pfn()?;
-        let posts = Posts::load_device_level(gdpa, device);
+        // merge: device-level slots layered on top of the instance-level
+        // posts so physical-device queries survive into the engine dispatch
+        let posts = Posts::load_device_level(*posts, gdpa, device);
 
         let Some(get_device_queue) = posts.get_device_queue else {
             return Err(VulkanError::new(
