@@ -27,15 +27,10 @@ type PfnCreateSwapchain = unsafe extern "system" fn(
     *const AllocationCallbacks<'_>,
     *mut vk::SwapchainKHR,
 ) -> vk::Result;
-type PfnDestroySwapchain = unsafe extern "system" fn(
-    vk::Device,
-    vk::SwapchainKHR,
-    *const AllocationCallbacks<'_>,
-);
-type PfnDestroyInstance =
-    unsafe extern "system" fn(vk::Instance, *const AllocationCallbacks<'_>);
-type PfnDestroyDevice =
-    unsafe extern "system" fn(vk::Device, *const AllocationCallbacks<'_>);
+type PfnDestroySwapchain =
+    unsafe extern "system" fn(vk::Device, vk::SwapchainKHR, *const AllocationCallbacks<'_>);
+type PfnDestroyInstance = unsafe extern "system" fn(vk::Instance, *const AllocationCallbacks<'_>);
+type PfnDestroyDevice = unsafe extern "system" fn(vk::Device, *const AllocationCallbacks<'_>);
 type PfnQueuePresent =
     unsafe extern "system" fn(vk::Queue, *const vk::PresentInfoKHR<'_>) -> vk::Result;
 type PfnAcquireNextImage = unsafe extern "system" fn(
@@ -209,8 +204,7 @@ pub struct NextDevice {
             *mut std::ffi::c_int,
         ) -> vk::Result,
     >,
-    pub get_device_queue:
-        Option<unsafe extern "system" fn(vk::Device, u32, u32, *mut vk::Queue)>,
+    pub get_device_queue: Option<unsafe extern "system" fn(vk::Device, u32, u32, *mut vk::Queue)>,
     pub queue_submit: Option<
         unsafe extern "system" fn(
             vk::Queue,
@@ -348,7 +342,10 @@ impl std::fmt::Debug for NextDevice {
             ("cmd_pipeline_barrier", self.cmd_pipeline_barrier.is_some()),
             ("cmd_blit_image", self.cmd_blit_image.is_some()),
             ("acquire_next_image", self.acquire_next_image.is_some()),
-            ("set_device_loader_data", self.set_device_loader_data.is_some()),
+            (
+                "set_device_loader_data",
+                self.set_device_loader_data.is_some(),
+            ),
         ];
         f.debug_struct("NextDevice")
             .field("resolved", &fields)
@@ -380,9 +377,7 @@ impl NextDevice {
                 next.$field = if p.is_null() {
                     None
                 } else {
-                    Some(unsafe {
-                        std::mem::transmute_copy::<*const std::ffi::c_void, _>(&p)
-                    })
+                    Some(unsafe { std::mem::transmute_copy::<*const std::ffi::c_void, _>(&p) })
                 };
             };
         }
@@ -462,10 +457,10 @@ fn chain_queue_present() -> Option<PfnQueuePresent> {
         return None;
     }
     Some(unsafe {
-        std::mem::transmute::<usize, unsafe extern "system" fn(
-            vk::Queue,
-            *const vk::PresentInfoKHR<'_>,
-        ) -> vk::Result>(addr)
+        std::mem::transmute::<
+            usize,
+            unsafe extern "system" fn(vk::Queue, *const vk::PresentInfoKHR<'_>) -> vk::Result,
+        >(addr)
     })
 }
 
@@ -520,13 +515,22 @@ fn retire_swapstates(raw: isize) {
     log_debug!("swapchain {:#x} registry evicted", raw as usize);
 }
 
-/// Chained-through call for a present: newest fallback is the latched global,
-/// which is set from the first built DevCtx.
+/// Chained-through call for a present: per-device registry entry first
+/// (`NextDevice.queue_present` for the swapchain's owning device), then the
+/// process-global latch as fallback, which is set from the first built DevCtx.
 fn passthrough_queue_present(
     queue: vk::Queue,
     p_present_info: *const vk::PresentInfoKHR<'_>,
+    device_raw: Option<isize>,
 ) -> vk::Result {
-    let Some(chain) = chain_queue_present() else {
+    let chain = device_raw.and_then(|d| {
+        device_map()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&d)
+            .and_then(|n| n.queue_present)
+    });
+    let Some(chain) = chain.or_else(chain_queue_present) else {
         if rate_limit("hooks.no_chainpresent", 5) {
             log_error!("no chain vkQueuePresentKHR available; dropping present");
         }
@@ -542,9 +546,8 @@ fn chain_create_swapchain(device: vk::Device) -> Option<PfnCreateSwapchain> {
         .unwrap_or_else(|p| p.into_inner())
         .get(&raw)
         .and_then(|n| n.create_swapchain);
-    via_table.or_else(|| {
-        resolve_destroy_via_gpa::<PfnCreateSwapchain>(device, "vkCreateSwapchainKHR")
-    })
+    via_table
+        .or_else(|| resolve_destroy_via_gpa::<PfnCreateSwapchain>(device, "vkCreateSwapchainKHR"))
 }
 
 pub static GLOBAL_NEXT_GIPA: OnceLock<usize> = OnceLock::new();
@@ -593,6 +596,22 @@ pub fn rate_limit(name: &'static str, every: u32) -> bool {
         .or_insert(0);
     let n = *count;
     n == 0 || n % every == 0
+}
+
+/// Success-path companion of `rate_limit`: zero the counter for `name`
+/// (reference `resetLimitN`), so the next failure burst starts counting fresh.
+pub fn rate_limit_success(name: &'static str) {
+    static LIMITER: OnceLock<Mutex<RateLimiter>> = OnceLock::new();
+    let limiter = LIMITER.get_or_init(|| {
+        Mutex::new(RateLimiter {
+            seen: HashMap::new(),
+        })
+    });
+    let mut guard = match limiter.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.seen.remove(name);
 }
 
 pub fn instance_fn(name: &str) -> Option<usize> {
@@ -1149,20 +1168,20 @@ pub unsafe fn hook_vkCreateSwapchainKHR_body(
 
     // Always need the chain create; without it we cannot forward at all.
     let Some(create_next) = chain_create_swapchain(device) else {
-        log_error!(
-            "vkCreateSwapchainKHR: no chain vkCreateSwapchainKHR for device {raw:#x}"
-        );
+        log_error!("vkCreateSwapchainKHR: no chain vkCreateSwapchainKHR for device {raw:#x}");
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
 
     // DevCtx from device creation; missing it means no framegen for this
     // device — chained create passthrough (rate-limited note).
-    let dev = dev_ctx_map().lock().unwrap_or_else(|p| p.into_inner()).get(&raw).copied();
+    let dev = dev_ctx_map()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&raw)
+        .copied();
     if !active || dev.is_none() {
         if active && dev.is_none() && rate_limit("swapchain.swapMap", 5) {
-            log_warn!(
-                "vkCreateSwapchainKHR: no DevCtx for device {raw:#x}; passthrough create"
-            );
+            log_warn!("vkCreateSwapchainKHR: no DevCtx for device {raw:#x}; passthrough create");
         }
         return unsafe { create_next(device, p_create_info, p_allocator, p_swapchain) };
     }
@@ -1178,9 +1197,10 @@ pub unsafe fn hook_vkCreateSwapchainKHR_body(
     // +1 image for the generated frame (+ graphics family index, exact port
     // of the reference `+ deviceInfo.queue.first` offset), clamped to the
     // surface maximum obtained through the chain.
-    create_info.min_image_count = requested_count + 1 + dev.graphics_family;
-    if let Some(max_images) =
-        crate::devctx::max_image_count(dev.physical_device, settings.surface)
+    create_info.min_image_count = requested_count
+        .saturating_add(1)
+        .saturating_add(dev.graphics_family);
+    if let Some(max_images) = crate::devctx::max_image_count(dev.physical_device, settings.surface)
         && create_info.min_image_count > max_images
     {
         create_info.min_image_count = max_images;
@@ -1222,9 +1242,7 @@ pub unsafe fn hook_vkCreateSwapchainKHR_body(
     // forever for that swapchain).
     let degraded_marker = |why: &str| {
         if rate_limit("swapchain.swapCtxCreate", 5) {
-            log_error!(
-                "vkCreateSwapchainKHR: swapchain {sraw:#x} degraded (passthrough): {why}"
-            );
+            log_error!("vkCreateSwapchainKHR: swapchain {sraw:#x} degraded (passthrough): {why}");
         }
         insert_swap_states(
             sraw,
@@ -1236,6 +1254,7 @@ pub unsafe fn hook_vkCreateSwapchainKHR_body(
                 passthrough: true,
             },
         );
+        rate_limit_success("swapchain.swapMap");
         vk::Result::SUCCESS
     };
 
@@ -1244,15 +1263,21 @@ pub unsafe fn hook_vkCreateSwapchainKHR_body(
         return degraded_marker("no chain vkGetSwapchainImagesKHR");
     };
     let mut image_count: u32 = 0;
-    let count_res = unsafe { get_images(device, swapchain, &mut image_count, std::ptr::null_mut()) };
+    let count_res =
+        unsafe { get_images(device, swapchain, &mut image_count, std::ptr::null_mut()) };
     if count_res != vk::Result::SUCCESS || image_count == 0 {
-        return degraded_marker(
-            &format!("swapchain image count query failed: {count_res:?} (count {image_count})"),
-        );
+        return degraded_marker(&format!(
+            "swapchain image count query failed: {count_res:?} (count {image_count})"
+        ));
     }
     let mut swapchain_images = vec![vk::Image::null(); image_count as usize];
     let data_res = unsafe {
-        get_images(device, swapchain, &mut image_count, swapchain_images.as_mut_ptr())
+        get_images(
+            device,
+            swapchain,
+            &mut image_count,
+            swapchain_images.as_mut_ptr(),
+        )
     };
     if data_res != vk::Result::SUCCESS {
         return degraded_marker(&format!("swapchain image enumeration failed: {data_res:?}"));
@@ -1263,17 +1288,14 @@ pub unsafe fn hook_vkCreateSwapchainKHR_body(
 
     // build the swapchain context (own catch: a panic here must not surface
     // as an app-visible error for a swapchain that was created fine)
-    let build = || unsafe {
-        SwapState::new(dev, swapchain, create_info.image_extent, swapchain_images)
-    };
+    let build =
+        || unsafe { SwapState::new(dev, swapchain, create_info.image_extent, swapchain_images) };
     let ctx = match std::panic::catch_unwind(build) {
         Ok(Ok(ctx)) => Some(ctx),
         Ok(Err(e)) => {
             // engine init failure already latched force_2x; mark swapchain only
             if rate_limit("swapchain.swapCtxCreate", 5) {
-                log_error!(
-                    "vkCreateSwapchainKHR: failed to build swapchain context: {e}"
-                );
+                log_error!("vkCreateSwapchainKHR: failed to build swapchain context: {e}");
             }
             None
         }
@@ -1303,6 +1325,7 @@ pub unsafe fn hook_vkCreateSwapchainKHR_body(
                     "created"
                 }
             );
+            rate_limit_success("swapchain.swapMap");
         }
         None => {
             return degraded_marker("no engine context");
@@ -1336,18 +1359,16 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
     // the layer is inert the present must simply go through the chain.
     let info = unsafe { &*p_present_info };
     if !layer::read().enabled || env_disabled() {
-        return passthrough_queue_present(queue, p_present_info);
+        return passthrough_queue_present(queue, p_present_info, None);
     }
     let sraw = if info.swapchain_count > 0 && !info.p_swapchains.is_null() {
-        unsafe {
-            std::slice::from_raw_parts(info.p_swapchains, 1)[0].as_raw() as isize
-        }
+        unsafe { std::slice::from_raw_parts(info.p_swapchains, 1)[0].as_raw() as isize }
     } else {
         0
     };
     if sraw == 0 {
         log_warn!("vkQueuePresentKHR: no swapchain targets; chained passthrough");
-        return passthrough_queue_present(queue, p_present_info);
+        return passthrough_queue_present(queue, p_present_info, None);
     }
 
     // Registry entry for the swapchain; on miss the swapchain is unknown
@@ -1356,11 +1377,11 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
         if rate_limit("swapchain.swapMap", 5) {
             log_warn!("vkQueuePresentKHR: swapchain {sraw:#x} not found in map; passthrough");
         }
-        return passthrough_queue_present(queue, p_present_info);
+        return passthrough_queue_present(queue, p_present_info, None);
     };
     let Some(ctx) = states.ctx else {
         // degraded at create time: permanent passthrough for this swapchain
-        return passthrough_queue_present(queue, p_present_info);
+        return passthrough_queue_present(queue, p_present_info, Some(states.device));
     };
 
     // Enforce present mode in the app's pNext chain BEFORE handing control
@@ -1373,7 +1394,7 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
         if states.passthrough && rate_limit("swapchain.degradedPresent", 5) {
             log_debug!("vkQueuePresentKHR: swapchain {sraw:#x} degraded; passthrough");
         }
-        return passthrough_queue_present(queue, p_present_info);
+        return passthrough_queue_present(queue, p_present_info, Some(states.device));
     }
 
     // collect the app's wait semaphores (owned copy, reference protocol)
@@ -1382,10 +1403,7 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     }
     let semaphores: Vec<vk::Semaphore> = unsafe {
-        std::slice::from_raw_parts(
-            info.p_wait_semaphores,
-            info.wait_semaphore_count as usize,
-        )
+        std::slice::from_raw_parts(info.p_wait_semaphores, info.wait_semaphore_count as usize)
     }
     .to_vec();
     if info.p_image_indices.is_null() {
@@ -1396,9 +1414,7 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
 
     // present the next frame(s)
     let mut guard = ctx.lock().unwrap_or_else(|p| p.into_inner());
-    let present = unsafe {
-        guard.present(info.p_next, queue, &semaphores, image_index)
-    };
+    let present = unsafe { guard.present(info.p_next, queue, &semaphores, image_index) };
     drop(guard);
 
     match present {
@@ -1410,13 +1426,15 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
             {
                 entry.consecutive_failures = 0;
             }
+            rate_limit_success("swapchain.swapPresent");
             res
         }
         Err(e) => {
             // Failure ladder (per-swapchain): count consecutive failures;
             // at >= 3 degrade this swapchain permanently and retire the
-            // engine context, then attempt one chained passthrough present
-            // for this frame before reporting.
+            // engine context. Reference never re-presents on failure, so no
+            // chained fallback present here (re-presenting could double-wait
+            // on app semaphores already consumed by the precopy submit).
             let mut degraded = false;
             {
                 let mut guard = swap_states_map().lock().unwrap_or_else(|p| p.into_inner());
@@ -1453,10 +1471,19 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
                     entry.ctx = None;
                 }
             }
-            // fallback: attempt one chained passthrough present for this frame
-            let _ = passthrough_queue_present(queue, p_present_info);
-            vk::Result::ERROR_INITIALIZATION_FAILED
+            translate_present_error(e)
         }
+    }
+}
+
+/// Map a SwapState::present failure to an app-visible vk::Result: real Vulkan
+/// results from the engine chain are forwarded verbatim; internal/unknown
+/// errors surface as ERROR_INITIALIZATION_FAILED.
+fn translate_present_error(e: crate::fgi::VulkanError) -> vk::Result {
+    if e.result == vk::Result::ERROR_UNKNOWN {
+        vk::Result::ERROR_INITIALIZATION_FAILED
+    } else {
+        e.result
     }
 }
 
@@ -1511,7 +1538,9 @@ extern "system" fn hook_vkAcquireNextImageKHR_inner(
     match std::panic::catch_unwind(body) {
         Ok(res) => res,
         Err(_) => {
-            log_error!("panic in hook_vkAcquireNextImageKHR; returning ERROR_INITIALIZATION_FAILED");
+            log_error!(
+                "panic in hook_vkAcquireNextImageKHR; returning ERROR_INITIALIZATION_FAILED"
+            );
             vk::Result::ERROR_INITIALIZATION_FAILED
         }
     }
