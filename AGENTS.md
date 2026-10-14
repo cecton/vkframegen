@@ -30,7 +30,7 @@ Safety: on FGI init failure, flip `force_2x=false` permanently for process; no r
 
 ## Testing / verification
 
-No test framework yet. Verify by: `x86_64-linux-gnu-gcc`-free native build of FGI for link errors, `VULKAN_SDK`-based `vulkaninfo`-style smoke: run `vkcube` with `VKFRAMEGEN=1` env and confirm no crash, chain passthrough when unset. CI: `cargo build && cargo clippy` only for now; real-device behavior verified manually by user.
+Unit tests via `cargo test` (48 as of this date); no integration framework yet. Verify by: `x86_64-linux-gnu-gcc`-free native build of FGI for link errors, `VULKAN_SDK`-based `vulkaninfo`-style smoke: run `vkcube` with `VKFRAMEGEN=1` env and confirm no crash, chain passthrough when unset. CI: `cargo build && cargo clippy` only for now; real-device behavior verified manually by user.
 
 ## Env var contract (final)
 

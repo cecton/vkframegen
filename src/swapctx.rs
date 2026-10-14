@@ -170,7 +170,7 @@ impl SwapState {
             e
         };
 
-        // prepare textures for lsfg (export fds cross into the engine)
+        // prepare textures for the framegen engine (export fds cross into the engine)
         let mut fds: [RawFd; 2] = [-1, -1];
         let frame_0 = unsafe {
             mini::Image::export_new(
@@ -375,7 +375,18 @@ impl SwapState {
             );
         }
         let ctx_id = self.ctx_id;
-        engine::present_context(ctx_id, pre_copy_semaphore_fd, &render_fds)?;
+        // fd hygiene: hand every exported fd to the engine through an exactly
+        // once FdClaim. The imports consume the fds (driver closes on
+        // success, the import helper closes on its own failure); any fd the
+        // engine never reached (pre-import error) is closed by the claim
+        // drops here on the error return — never a leak, never double-close.
+        let mut in_gold = unsafe { engine::FdClaim::claim(pre_copy_semaphore_fd) };
+        let mut out_gold: Vec<engine::FdClaim> = render_fds
+            .iter()
+            .map(|&fd| unsafe { engine::FdClaim::claim(fd) })
+            .collect();
+        drop(render_fds);
+        engine::present_context(ctx_id, &mut in_gold, &mut out_gold)?;
 
         for (i, &src_out) in out_handles.iter().enumerate() {
             // 3. acquire next swapchain image

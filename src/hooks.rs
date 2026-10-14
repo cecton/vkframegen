@@ -33,14 +33,6 @@ type PfnDestroyInstance = unsafe extern "system" fn(vk::Instance, *const Allocat
 type PfnDestroyDevice = unsafe extern "system" fn(vk::Device, *const AllocationCallbacks<'_>);
 type PfnQueuePresent =
     unsafe extern "system" fn(vk::Queue, *const vk::PresentInfoKHR<'_>) -> vk::Result;
-type PfnAcquireNextImage = unsafe extern "system" fn(
-    vk::Device,
-    vk::SwapchainKHR,
-    u64,
-    vk::Semaphore,
-    vk::Fence,
-    *mut u32,
-) -> vk::Result;
 
 #[derive(Clone, Copy)]
 pub struct NextInstance {
@@ -640,6 +632,9 @@ fn limiter() -> &'static Mutex<RateLimiter> {
     })
 }
 
+/// Sampled log gate for repeating failures: fire on the 1st occurrence and
+/// again on every `every`-th occurrence thereafter; a success resets the
+/// counter so the next failure burst starts logging fresh.
 pub fn rate_limit(name: &'static str, every: u32) -> bool {
     let mut guard = match limiter().lock() {
         Ok(g) => g,
@@ -654,8 +649,8 @@ pub fn rate_limit(name: &'static str, every: u32) -> bool {
     n == 0 || n % every == 0
 }
 
-/// Success-path companion of `rate_limit`: zero the counter for `name`
-/// (reference `resetLimitN`), so the next failure burst starts counting fresh.
+/// Success-path companion of `rate_limit`: zero the counter for `name`, so
+/// the next failure burst starts counting fresh.
 pub fn rate_limit_success(name: &'static str) {
     let mut guard = match limiter().lock() {
         Ok(g) => g,
@@ -684,9 +679,6 @@ pub fn device_fn(name: &str) -> Option<usize> {
             Some(hook_vkCreateSwapchainKHR_inner as PfnCreateSwapchain as usize)
         }
         "vkQueuePresentKHR" => Some(hook_vkQueuePresentKHR_inner as PfnQueuePresent as usize),
-        "vkAcquireNextImageKHR" => {
-            Some(hook_vkAcquireNextImageKHR_inner as PfnAcquireNextImage as usize)
-        }
         "vkDestroySwapchainKHR" => {
             Some(hook_vkDestroySwapchainKHR_inner as PfnDestroySwapchain as usize)
         }
@@ -702,7 +694,7 @@ pub fn destroy_fn(name: &str) -> Option<usize> {
 }
 
 /// Re-entrancy guard: while the fgi engine is initializing/creating its
-/// contexts it sets `VKFRAMEGEN_DISABLE=1` (reference protocol: `DISABLE_LSFG`);
+/// contexts it sets `VKFRAMEGEN_DISABLE=1` (manifest `disable_environment`);
 /// every hook path then falls back to passthrough so the engine's own Vulkan
 /// objects are never intercepted.
 pub fn env_disabled() -> bool {
@@ -1691,62 +1683,6 @@ fn swap_states_for(raw: isize) -> Option<SwapStates> {
         .unwrap_or_else(|p| p.into_inner())
         .get(&raw)
         .cloned()
-}
-
-#[allow(non_snake_case)]
-extern "system" fn hook_vkAcquireNextImageKHR_inner(
-    device: vk::Device,
-    swapchain: vk::SwapchainKHR,
-    timeout: u64,
-    semaphore: vk::Semaphore,
-    fence: vk::Fence,
-    p_image_index: *mut u32,
-) -> vk::Result {
-    let body = || unsafe {
-        hook_vkAcquireNextImageKHR_body(device, swapchain, timeout, semaphore, fence, p_image_index)
-    };
-    match std::panic::catch_unwind(body) {
-        Ok(res) => res,
-        Err(_) => {
-            log_error!(
-                "panic in hook_vkAcquireNextImageKHR; returning ERROR_INITIALIZATION_FAILED"
-            );
-            vk::Result::ERROR_INITIALIZATION_FAILED
-        }
-    }
-}
-
-#[allow(non_snake_case)]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe fn hook_vkAcquireNextImageKHR_body(
-    device: vk::Device,
-    swapchain: vk::SwapchainKHR,
-    timeout: u64,
-    semaphore: vk::Semaphore,
-    fence: vk::Fence,
-    p_image_index: *mut u32,
-) -> vk::Result {
-    // The engine acquires its own intermediary images through the captured
-    // chain table directly; this hook is a pure passthrough for the app so
-    // the layer never alters image ownership (reference layer hook parity).
-    let raw = device.as_raw() as isize;
-    let chain = device_map()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get(&raw)
-        .and_then(|n| n.acquire_next_image)
-        .or_else(|| {
-            resolve_destroy_via_gpa::<PfnAcquireNextImage>(device, "vkAcquireNextImageKHR")
-        });
-    match chain {
-        Some(f) => unsafe { f(device, swapchain, timeout, semaphore, fence, p_image_index) },
-        None => {
-            if rate_limit("hooks.no_acquire", 5) {
-                log_error!("no chain vkAcquireNextImageKHR for device {raw:#x}");
-            }
-            vk::Result::ERROR_INITIALIZATION_FAILED
-        }
-    }
 }
 
 #[allow(non_snake_case)]

@@ -1,5 +1,5 @@
 //! Engine context + public boundary, C++-reference mirror of the v3.1p
-//! `lsfg.cpp` engine-entry state machine and the `context.cpp` Context
+//! engine-entry state machine and the Context state
 //! (8-slot render data, shader-chain creation, present routine).
 //!
 //! State machine parity: a process-global `Mutex<Option<EngineState>>`
@@ -11,7 +11,7 @@
 //! `instance.reset()` sequence.
 
 use std::collections::HashMap;
-use std::os::fd::RawFd;
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::sync::{Mutex, MutexGuard};
 
 use ash::vk;
@@ -36,7 +36,7 @@ use crate::fgi::pass::{EngineCtx, unknown};
 use crate::fgi::pool::resource::ResourcePool;
 use crate::fgi::pool::shader::ShaderPool;
 
-pub(crate) const NOT_INITIALIZED: &str = "LSFG not initialized";
+pub(crate) const NOT_INITIALIZED: &str = "framegen engine not initialized";
 
 /// Port of the C++ `contexts.at(frameIdx % 8)` slot arithmetic (pure).
 pub(crate) fn slot_of(frame_idx: u64) -> usize {
@@ -215,11 +215,12 @@ impl Context {
     pub(crate) fn present(
         &mut self,
         ctx: &EngineCtx<'_>,
-        in_sem: RawFd,
-        out_sem: &[RawFd],
+        in_gold: &mut FdClaim,
+        out_gold: &mut [FdClaim],
     ) -> Result<()> {
         let frame_idx = self.frame_idx;
         let data = &mut self.data[slot_of(frame_idx)];
+        let has_in = in_gold.is_some();
 
         // 3. wait for completion of previous frame in this slot
         if data.should_wait {
@@ -235,8 +236,8 @@ impl Context {
         data.should_wait = true;
 
         // 1. create mipmaps and process input image
-        if in_sem >= 0 {
-            data.in_semaphore = Some(Semaphore::from_fd(&ctx.device, in_sem)?);
+        if has_in {
+            data.in_semaphore = Some(Semaphore::from_fd(&ctx.device, in_gold.take_raw())?);
         }
         if data.internal_semaphores.len() != ctx.generation_count as usize {
             return Err(unknown("internal semaphore slot count mismatch"));
@@ -255,7 +256,7 @@ impl Context {
         self.beta.dispatch(&cmd1, frame_idx)?;
 
         cmd1.end()?;
-        let waits: Vec<&Semaphore> = if in_sem >= 0 {
+        let waits: Vec<&Semaphore> = if has_in {
             match &data.in_semaphore {
                 Some(sem) => vec![sem],
                 None => return Err(unknown("input semaphore missing")),
@@ -276,16 +277,16 @@ impl Context {
 
         // 2. generate the intermediary frames (one cmdBuffer2 per pass),
         // gamma then delta (from i = 4) interleaved per the C++ loop body
-        if in_sem >= 0 && !out_sem.is_empty() && out_sem.len() < ctx.generation_count as usize {
+        if has_in && !out_gold.is_empty() && out_gold.len() < ctx.generation_count as usize {
             crate::log_error!(
                 "fgi: present: engine out-semaphore list too short: {} of {}",
-                out_sem.len(),
+                out_gold.len(),
                 ctx.generation_count
             );
         }
         for pass in 0..ctx.generation_count as usize {
-            if in_sem >= 0 {
-                let fd = out_sem.get(pass).copied().unwrap_or(-1);
+            if has_in {
+                let fd = out_gold.get_mut(pass).map_or(-1, FdClaim::take_raw);
                 data.out_semaphores[pass] = Semaphore::from_fd(&ctx.device, fd)?;
             }
             let completion_fence = Fence::new(&ctx.device)?;
@@ -303,7 +304,7 @@ impl Context {
             self.generate.dispatch(&buf2, frame_idx, pass as u64)?;
 
             buf2.end()?;
-            let signals: Vec<&Semaphore> = if in_sem >= 0 {
+            let signals: Vec<&Semaphore> = if has_in {
                 vec![&data.out_semaphores[pass]]
             } else {
                 Vec::new()
@@ -430,7 +431,7 @@ fn build_state(
     })
 }
 
-/// Initialize the engine (v3.1p `LSFG_3_1P::initialize`): idempotent when
+/// Initialize the engine (v3.1p engine `initialize`): idempotent when
 /// already initialized, exactly like the C++ `has_value()` mutex/static
 /// check. Creates a private Vulkan instance + the device selected by
 /// `(vendorID, deviceID)`-derived uuid, one command pool, one descriptor
@@ -511,19 +512,61 @@ pub fn create_context(
     Ok(id)
 }
 
+/// Exact-once fd ownership for the exported fds handed across the present
+/// boundary. A claimed fd is surrendered to the engine import
+/// (`Semaphore::from_fd`) at most once — the driver consumes it on a
+/// successful import and `from_fd` closes it itself on a failed import —
+/// while any fd never reached by an import (pre-import rejections: engine
+/// not initialized, context missing, fence timeout, submission setup
+/// failures) is closed exactly once by the drop at the end of the present
+/// boundary instead of leaking.
+pub struct FdClaim(Option<OwnedFd>);
+
+impl FdClaim {
+    /// Adopt `fd` for exactly-once closing.
+    ///
+    /// # Safety
+    /// `fd` must be a valid, still-open exported descriptor still owned by
+    /// the caller that was never handed to a Vulkan fd import.
+    pub(crate) unsafe fn claim(fd: RawFd) -> Self {
+        if fd == -1 {
+            Self(None)
+        } else {
+            // invariant: exactly one OwnedFd claims the fd; surrender to the
+            // import happens at most once via `take_raw`, so no double close.
+            Self(Some(unsafe { OwnedFd::from_raw_fd(fd) }))
+        }
+    }
+
+    pub(crate) const fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Surrender the fd to the engine import path (`from_fd` owns its
+    /// disposal on both import outcomes); -1 when nothing was claimed.
+    pub(crate) fn take_raw(&mut self) -> RawFd {
+        match self.0.take() {
+            Some(owned) => owned.into_raw_fd(),
+            None => -1,
+        }
+    }
+}
+
 /// Present a context (v3.1p `presentContext`): run the frame-generation
 /// submissions for one frame. `in_sem`/`out_sem` are the opaque fd
 /// semaphores crossing into/out of the layer; the C++ int `-1` sentinel
 /// semantics are preserved (`-1` = absent).
 pub fn present_context(
     id: i32,
-    in_sem: RawFd,
-    out_sem: &[RawFd],
+    in_sem: &mut FdClaim,
+    out_sem: &mut [FdClaim],
 ) -> Result<()> {
     crate::log_trace!(
-        "fgi: present_context(id={id}, in_sem={in_sem}, outs={})",
+        "fgi: present_context(id={id}, outs={})",
         out_sem.len()
     );
+    // Claims arrive from the swapctx call site (fd hygiene lives in
+    // `FdClaim`'s exactly-once contract); no re-claiming at this boundary.
     let mut engine = engine_lock()?;
     let Some(state) = engine.as_mut() else {
         return Err(VulkanError::new(

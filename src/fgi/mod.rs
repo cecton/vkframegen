@@ -9,7 +9,9 @@ pub mod pool;
 pub mod shaders_blob;
 pub mod utils;
 
-pub use context::{Context, create_context, delete_context, finalize, initialize, present_context};
+pub use context::{
+    Context, FdClaim, create_context, delete_context, finalize, initialize, present_context,
+};
 pub use device::Device;
 pub use error::{Result as FgiResult, VulkanError};
 pub use instance::Instance;

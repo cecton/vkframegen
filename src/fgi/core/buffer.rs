@@ -17,10 +17,10 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    /// Create a buffer of `data.len()` bytes, uploading `data`. Callers pass
-    /// pod types (e.g. the 48-byte ConstantBuffer) via
-    /// `bytemuck::bytes_of(&value)`; the C++ template overload collapses into
-    /// this single byte-slice constructor.
+    /// Create a buffer of `data.len()` bytes, uploading `data`. Callers turn
+    /// pod payloads (e.g. the 48-byte ConstantBuffer) into a byte slice
+    /// themselves before handing it over; the C++ template overload collapses
+    /// into this single byte-slice constructor.
     pub fn new(
         device: &Device,
         data: &[u8],

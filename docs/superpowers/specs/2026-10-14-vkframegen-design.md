@@ -128,7 +128,7 @@ Env vars (exact, final):
 | `VKFRAMEGEN_LOG` | log destination path (optional; stderr otherwise) |
 | `VKFRAMEGEN_LOG_LEVEL` | `trace/debug/info/warn/error` (default `info`) |
 | `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0 |
-| `VKFRAMEGEN_HDR` | `1` = R8_UNORM path, default off (R16G16B16A16 SFLOAT) |
+| `VKFRAMEGEN_HDR` | `1` = R8G8B8A8_UNORM path, default off (R16G16B16A16 SFLOAT) |
 
 No path variable exists in the runtime contract; shader conversion is a
 maintainer task only.
