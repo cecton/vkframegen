@@ -193,6 +193,32 @@ impl DescriptorSetUpdateBuilder {
         self
     }
 
+    /// Array variant, mirroring the C++ `add(type, array/vector)` overloads:
+    /// one write entry per element, in order (binding indices advance).
+    pub fn add_image_all(mut self, ty: vk::DescriptorType, images: &[Image]) -> Self {
+        for image in images {
+            self = self.add_image(ty, image);
+        }
+        self
+    }
+
+    pub fn add_sampler_all(mut self, ty: vk::DescriptorType, samplers: &[Sampler]) -> Self {
+        for sampler in samplers {
+            self = self.add_sampler(ty, sampler);
+        }
+        self
+    }
+
+    /// Optional variant, mirroring the C++ `add(type, optional)` overloads:
+    /// the value entry when `Some`, an empty placeholder entry when `None`
+    /// (binding indices advance either way).
+    pub fn add_image_opt(self, ty: vk::DescriptorType, image: Option<&Image>) -> Self {
+        match image {
+            Some(image) => self.add_image(ty, image),
+            None => self.add_empty(ty),
+        }
+    }
+
     /// Placeholder entry carrying a zero image info, mirroring the C++
     /// `add(VkDescriptorType)` overload.
     pub fn add_empty(mut self, ty: vk::DescriptorType) -> Self {

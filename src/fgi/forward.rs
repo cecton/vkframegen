@@ -53,6 +53,7 @@ pub struct Posts {
     pub cmd_dispatch: Option<vk::PFN_vkCmdDispatch>,
     pub cmd_bind_descriptor_sets: Option<vk::PFN_vkCmdBindDescriptorSets>,
     pub cmd_bind_pipeline: Option<vk::PFN_vkCmdBindPipeline>,
+    pub cmd_pipeline_barrier2: Option<vk::PFN_vkCmdPipelineBarrier2>,
     pub queue_submit: Option<vk::PFN_vkQueueSubmit>,
     pub create_descriptor_pool: Option<vk::PFN_vkCreateDescriptorPool>,
     pub destroy_descriptor_pool: Option<vk::PFN_vkDestroyDescriptorPool>,
@@ -184,6 +185,7 @@ impl Posts {
         f.cmd_dispatch = proc_of(unsafe { gdpa(device, c"vkCmdDispatch".as_ptr()) });
         f.cmd_bind_descriptor_sets = proc_of(unsafe { gdpa(device, c"vkCmdBindDescriptorSets".as_ptr()) });
         f.cmd_bind_pipeline = proc_of(unsafe { gdpa(device, c"vkCmdBindPipeline".as_ptr()) });
+        f.cmd_pipeline_barrier2 = proc_of(unsafe { gdpa(device, c"vkCmdPipelineBarrier2".as_ptr()) });
         f.queue_submit = proc_of(unsafe { gdpa(device, c"vkQueueSubmit".as_ptr()) });
         f.create_descriptor_pool = proc_of(unsafe { gdpa(device, c"vkCreateDescriptorPool".as_ptr()) });
         f.destroy_descriptor_pool = proc_of(unsafe { gdpa(device, c"vkDestroyDescriptorPool".as_ptr()) });
