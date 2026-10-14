@@ -54,7 +54,7 @@ pub struct Beta {
 }
 
 impl Beta {
-    pub fn new(vk: &EngineCtx, in_imgs: [[Image; 2]; 3]) -> Result<Self> {
+    pub fn new(vk: &EngineCtx<'_>, in_imgs: [[Image; 2]; 3]) -> Result<Self> {
         let device = &vk.device;
 
         // create resources

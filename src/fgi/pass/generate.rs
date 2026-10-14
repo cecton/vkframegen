@@ -48,7 +48,7 @@ pub(crate) fn generate_shader_table() -> &'static [(usize, vk::DescriptorType)] 
 impl Generate {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        vk: &EngineCtx,
+        vk: &EngineCtx<'_>,
         in_img1: Image,
         in_img2: Image,
         in_img3: Image,

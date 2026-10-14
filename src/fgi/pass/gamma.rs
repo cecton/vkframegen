@@ -69,7 +69,7 @@ pub struct Gamma {
 
 impl Gamma {
     pub fn new(
-        vk: &EngineCtx,
+        vk: &EngineCtx<'_>,
         in_imgs1: [[Image; 2]; 3],
         in_img2: Image,
         opt_img: Option<Image>,

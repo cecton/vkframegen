@@ -1,0 +1,637 @@
+//! Engine context + public boundary, C++-reference mirror of the v3.1p
+//! `lsfg.cpp` engine-entry state machine and the `context.cpp` Context
+//! (8-slot render data, shader-chain creation, present routine).
+//!
+//! State machine parity: a process-global `Mutex<Option<EngineState>>`
+//! replaces the C++ namespace-scope statics (`optional` instance/device,
+//! `unordered_map<int32_t, Context>`). Drop order is protocol: the contexts
+//! map drops first (frees command buffers allocated from our pool), then the
+//! pools, then the device (vkDestroyDevice) and finally the instance
+//! (vkDestroyInstance), exactly like the C++ `device.reset()` /
+//! `instance.reset()` sequence.
+
+use std::collections::HashMap;
+use std::os::fd::RawFd;
+use std::sync::{Mutex, MutexGuard};
+
+use ash::vk;
+
+use crate::fgi::core::commandbuffer::CommandBuffer;
+use crate::fgi::core::commandpool::CommandPool;
+use crate::fgi::core::descriptorpool::DescriptorPool;
+use crate::fgi::core::fence::Fence;
+use crate::fgi::core::image::Image;
+use crate::fgi::core::semaphore::Semaphore;
+use crate::fgi::device::Device;
+use crate::fgi::error::{Result, VulkanError};
+use crate::fgi::forward::need;
+use crate::fgi::instance::Instance;
+use crate::fgi::pass::alpha::Alpha;
+use crate::fgi::pass::beta::Beta;
+use crate::fgi::pass::delta::Delta;
+use crate::fgi::pass::gamma::Gamma;
+use crate::fgi::pass::generate::Generate;
+use crate::fgi::pass::mipmaps::Mipmaps;
+use crate::fgi::pass::{EngineCtx, unknown};
+use crate::fgi::pool::resource::ResourcePool;
+use crate::fgi::pool::shader::ShaderPool;
+
+pub(crate) const NOT_INITIALIZED: &str = "LSFG not initialized";
+
+/// Port of the C++ `contexts.at(frameIdx % 8)` slot arithmetic (pure).
+pub(crate) fn slot_of(frame_idx: u64) -> usize {
+    (frame_idx % 8) as usize
+}
+
+/// Port of the C++ `std::rand()` context id: a monotonic cycle counter
+/// 1..i32::MAX instead of the seeded PRNG (deliberate deviation, see
+/// task-7 report). Pure.
+pub(crate) fn next_id(cur: i32) -> i32 {
+    if cur == i32::MAX { 1 } else { cur + 1 }
+}
+
+/// Per-slot render state, mirroring the C++ `RenderData` aggregate. The
+/// entropy methods hold the exact C++ field order.
+struct RenderData {
+    in_semaphore: Option<Semaphore>,
+    internal_semaphores: Vec<Semaphore>,
+    out_semaphores: Vec<Semaphore>,
+    completion_fences: Vec<Fence>,
+    cmd_buffer1: Option<CommandBuffer>,
+    cmd_buffers2: Vec<CommandBuffer>,
+    should_wait: bool,
+}
+
+#[allow(dead_code)] // in_img_0/1: ownership mirrors the C++ struct (inImg_0 is "next" when fc % 2 == 0; the imported handles must survive for the pipeline's sampled reads)
+pub struct Context {
+    in_img_0: Image,
+    in_img_1: Image,
+    frame_idx: u64,
+    data: [RenderData; 8],
+    mipmaps: Mipmaps,
+    alpha: [Alpha; 7],
+    beta: Beta,
+    gamma: [Gamma; 7],
+    delta: [Delta; 3],
+    generate: Generate,
+}
+
+impl Context {
+    /// Port of the v3.1p `Context` ctor verbatim:
+    /// import inImg_0/inImg_1 (fd images, STORAGE|SAMPLED, COLOR aspect),
+    /// size the 8 render-data slots for `generationCount`, then build the
+    /// mipmaps -> alpha -> beta -> gamma/delta -> generate shader chain in
+    /// the exact C++ creation order.
+    pub(crate) fn new(
+        ctx: &EngineCtx<'_>,
+        in0: RawFd,
+        in1: RawFd,
+        out_n: &[RawFd],
+        extent: vk::Extent2D,
+        format: vk::Format,
+    ) -> Result<Self> {
+        crate::log_debug!(
+            "fgi: context ctor (extent={{w:{}, h:{}}}, format={:?}, outs={})",
+            extent.width,
+            extent.height,
+            format,
+            out_n.len()
+        );
+
+        // import input images (fd contract: a -1 sentinel selects a plain
+        // allocation exactly like the C++ ctor delegating to Core::Image)
+        let in_img_0 = Image::from_fd(
+            &ctx.device,
+            extent,
+            format,
+            vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED,
+            vk::ImageAspectFlags::COLOR,
+            in0,
+        )?;
+        let in_img_1 = Image::from_fd(
+            &ctx.device,
+            extent,
+            format,
+            vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED,
+            vk::ImageAspectFlags::COLOR,
+            in1,
+        )?;
+
+        // prepare render data (C++ resize loop over the 8 slots; the C++
+        // default-constructs the per-gen objects, we create them eagerly so
+        // the slots are always fully shell-primed)
+        let mut slots: Vec<RenderData> = Vec::with_capacity(8);
+        for _ in 0..8 {
+            slots.push(RenderData {
+                in_semaphore: None,
+                internal_semaphores: (0..ctx.generation_count)
+                    .map(|_| Semaphore::new(&ctx.device, None))
+                    .collect::<Result<Vec<_>>>()?,
+                out_semaphores: (0..ctx.generation_count)
+                    .map(|_| Semaphore::new(&ctx.device, None))
+                    .collect::<Result<Vec<_>>>()?,
+                completion_fences: (0..ctx.generation_count)
+                    .map(|_| Fence::new(&ctx.device))
+                    .collect::<Result<Vec<_>>>()?,
+                cmd_buffer1: None,
+                cmd_buffers2: (0..ctx.generation_count)
+                    .map(|_| CommandBuffer::new(&ctx.device, &ctx.command_pool))
+                    .collect::<Result<Vec<_>>>()?,
+                should_wait: false,
+            });
+        }
+        let data: [RenderData; 8] = slots
+            .try_into()
+            .ok()
+            .ok_or_else(|| unknown("render data slots"))?;
+
+        // create shader chains (exact C++ order)
+        let mipmaps = Mipmaps::new(ctx, in_img_0.clone(), in_img_1.clone())?;
+        let mut alpha_vec: Vec<Alpha> = Vec::with_capacity(7);
+        for i in 0..7 {
+            alpha_vec.push(Alpha::new(ctx, mipmaps.get_out_images()[i].clone())?);
+        }
+        let beta = Beta::new(ctx, alpha_vec[0].get_out_images().clone())?;
+        let mut gamma_vec: Vec<Gamma> = Vec::with_capacity(7);
+        let mut delta_vec: Vec<Delta> = Vec::with_capacity(3);
+        for i in 0..7usize {
+            gamma_vec.push(Gamma::new(
+                ctx,
+                alpha_vec[6 - i].get_out_images().clone(),
+                beta.get_out_images()[std::cmp::min(6 - i, 5)].clone(),
+                (i != 0).then(|| gamma_vec[i - 1].get_out_image().clone()),
+            )?);
+            if i < 4 {
+                continue;
+            }
+            delta_vec.push(Delta::new(
+                ctx,
+                alpha_vec[6 - i].get_out_images().clone(),
+                beta.get_out_images()[6 - i].clone(),
+                (i != 4).then(|| gamma_vec[i - 1].get_out_image().clone()),
+                (i != 4).then(|| delta_vec[i - 5].get_out_images().0.clone()),
+                (i != 4).then(|| delta_vec[i - 5].get_out_images().1.clone()),
+            )?);
+        }
+        let generate = Generate::new(
+            ctx,
+            in_img_0.clone(),
+            in_img_1.clone(),
+            gamma_vec[6].get_out_image().clone(),
+            delta_vec[2].get_out_images().0.clone(),
+            delta_vec[2].get_out_images().1.clone(),
+            out_n,
+            format,
+        )?;
+
+        crate::log_debug!("fgi: context ctor complete (shader chain wired)");
+
+        Ok(Self {
+            in_img_0,
+            in_img_1,
+            frame_idx: 0,
+            data,
+            mipmaps,
+            alpha: alpha_vec.try_into().ok().ok_or_else(|| unknown("alpha array"))?,
+            beta,
+            gamma: gamma_vec
+                .try_into()
+                .ok()
+                .ok_or_else(|| unknown("gamma array"))?,
+            delta: delta_vec
+                .try_into()
+                .ok()
+                .ok_or_else(|| unknown("delta array"))?,
+            generate,
+        })
+    }
+
+    /// Port of the v3.1p `Context::present` verbatim: (3) wait previous-slot
+    /// fences -> (1) cmdBuffer1 (mipmaps/alpha/beta, in-semaphore wait,
+    /// internal-semaphore signals) -> (2) per-pass cmdBuffers2 (internal-sem
+    /// wait, out-sem + completion-fence signals). In-sem below the `-1`
+    /// sentinel clears the wait/signal lists exactly like the C++.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn present(
+        &mut self,
+        ctx: &EngineCtx<'_>,
+        in_sem: RawFd,
+        out_sem: &[RawFd],
+    ) -> Result<()> {
+        let frame_idx = self.frame_idx;
+        let data = &mut self.data[slot_of(frame_idx)];
+
+        // 3. wait for completion of previous frame in this slot
+        if data.should_wait {
+            for fence in &data.completion_fences {
+                if !fence.wait(&ctx.device, u64::MAX)? {
+                    return Err(VulkanError::new(
+                        vk::Result::TIMEOUT,
+                        "Fence wait timed out",
+                    ));
+                }
+            }
+        }
+        data.should_wait = true;
+
+        // 1. create mipmaps and process input image
+        if in_sem >= 0 {
+            data.in_semaphore = Some(Semaphore::from_fd(&ctx.device, in_sem)?);
+        }
+        if data.internal_semaphores.len() != ctx.generation_count as usize {
+            return Err(unknown("internal semaphore slot count mismatch"));
+        }
+        for slot in &mut data.internal_semaphores {
+            *slot = Semaphore::new(&ctx.device, None)?;
+        }
+
+        let mut cmd1 = CommandBuffer::new(&ctx.device, &ctx.command_pool)?;
+        cmd1.begin()?;
+
+        self.mipmaps.dispatch(&cmd1, frame_idx)?;
+        for i in 0..7 {
+            self.alpha[6 - i].dispatch(&cmd1, frame_idx)?;
+        }
+        self.beta.dispatch(&cmd1, frame_idx)?;
+
+        cmd1.end()?;
+        let waits: Vec<&Semaphore> = if in_sem >= 0 {
+            match &data.in_semaphore {
+                Some(sem) => vec![sem],
+                None => return Err(unknown("input semaphore missing")),
+            }
+        } else {
+            Vec::new()
+        };
+        let cmd1_signals: Vec<&Semaphore> = data.internal_semaphores.iter().collect();
+        cmd1.submit(
+            ctx.device.get_compute_queue(),
+            None,
+            &waits,
+            None,
+            &cmd1_signals,
+            None,
+        )?;
+        data.cmd_buffer1 = Some(cmd1);
+
+        // 2. generate the intermediary frames (one cmdBuffer2 per pass),
+        // gamma then delta (from i = 4) interleaved per the C++ loop body
+        for pass in 0..ctx.generation_count as usize {
+            if in_sem >= 0 {
+                let fd = out_sem.get(pass).copied().unwrap_or(-1);
+                data.out_semaphores[pass] = Semaphore::from_fd(&ctx.device, fd)?;
+            }
+            let completion_fence = Fence::new(&ctx.device)?;
+            data.completion_fences[pass] = completion_fence.clone();
+
+            let mut buf2 = CommandBuffer::new(&ctx.device, &ctx.command_pool)?;
+            buf2.begin()?;
+
+            for i in 0..7 {
+                self.gamma[i].dispatch(&buf2, frame_idx, pass as u64)?;
+                if i >= 4 {
+                    self.delta[i - 4].dispatch(&buf2, frame_idx, pass as u64)?;
+                }
+            }
+            self.generate.dispatch(&buf2, frame_idx, pass as u64)?;
+
+            buf2.end()?;
+            let signals: Vec<&Semaphore> = if in_sem >= 0 {
+                vec![&data.out_semaphores[pass]]
+            } else {
+                Vec::new()
+            };
+            let pass_waits: Vec<&Semaphore> = vec![&data.internal_semaphores[pass]];
+            buf2.submit(
+                ctx.device.get_compute_queue(),
+                Some(&completion_fence),
+                &pass_waits,
+                None,
+                &signals,
+                None,
+            )?;
+            data.cmd_buffers2[pass] = buf2;
+        }
+
+        self.frame_idx = frame_idx + 1;
+        Ok(())
+    }
+}
+
+/// The C++ `Vulkan` aggregate + `contexts` map engine state. Field order is
+/// drop-order protocol: contexts first (their command buffers free against
+/// our command pool), then pools/shaders/resources, then the device
+/// (vkDestroyDevice via its Handle deleter) and the instance last
+/// (vkDestroyInstance) — mirroring `device.reset(); instance.reset()`.
+struct EngineState {
+    contexts: HashMap<i32, Context>,
+    command_pool: CommandPool,
+    descriptor_pool: DescriptorPool,
+    shaders: ShaderPool,
+    resources: ResourcePool,
+    device: Device,
+    #[allow(dead_code)] // instance: kept alive for drop-order protocol (vkDestroyDevice must precede vkDestroyInstance) and future identity queries
+    instance: Instance,
+    generation_count: u64,
+    flow_scale: f32,
+    is_hdr: bool,
+    next_id: i32,
+}
+
+impl EngineState {
+    fn ctx(&self) -> EngineCtx<'_> {
+        EngineCtx {
+            device: self.device.clone(),
+            command_pool: self.command_pool.clone(),
+            descriptor_pool: self.descriptor_pool.clone(),
+            generation_count: self.generation_count,
+            flow_scale: self.flow_scale,
+            is_hdr: self.is_hdr,
+            shaders: &self.shaders,
+            resources: &self.resources,
+        }
+    }
+}
+
+static ENGINE: Mutex<Option<EngineState>> = Mutex::new(None);
+
+fn engine_lock() -> Result<MutexGuard<'static, Option<EngineState>>> {
+    ENGINE.lock().map_err(|e| {
+        VulkanError::new(
+            vk::Result::ERROR_UNKNOWN,
+            format!("engine mutex poisoned: {e}"),
+        )
+    })
+}
+
+/// vkDeviceWaitIdle through the resolved device-level dispatch table (the
+/// C++ calls the global directly; we must proxy through Posts).
+fn device_wait_idle(device: &Device) -> Result<()> {
+    let wait_idle = need(
+        device.posts(),
+        device.posts().device_wait_idle,
+        "vkDeviceWaitIdle",
+    )?;
+    // invariant: fn pointer validated via need(); `device.handle()` is valid
+    // while the Device wrapper is alive.
+    crate::log_trace!("fgi: unsafe entry: vkDeviceWaitIdle({:p})", device.handle());
+    let res = unsafe { wait_idle(device.handle()) };
+    if res != vk::Result::SUCCESS {
+        return Err(VulkanError::new(res, "Unable to wait for device idle"));
+    }
+    Ok(())
+}
+
+/// Build the engine state without touching the global; the `Mutex` entry is
+/// only assigned on full success, so a failure leaves no state change and no
+/// submission (engine-side, like the C++ throwing before assigning).
+fn build_state(
+    device_uuid: u64,
+    hdr: bool,
+    flow_scale: f32,
+    generation_count: u64,
+) -> Result<EngineState> {
+    // Serves the same role as the reference's volkInitialize: dlopen the
+    // Vulkan loader and grab the instance proc addr used to create our
+    // private engine instance.
+    crate::log_debug!("fgi: unsafe entry: ash::Entry::load (dlopen libvulkan chain)");
+    let entry = unsafe { ash::Entry::load() }.map_err(|e| {
+        VulkanError::new(
+            vk::Result::ERROR_INITIALIZATION_FAILED,
+            format!("Unable to load Vulkan loader: {e}"),
+        )
+    })?;
+    let instance = Instance::new(entry.static_fn().get_instance_proc_addr)?;
+    let device = Device::new(instance.clone(), device_uuid)?;
+    let command_pool = CommandPool::new(&device)?;
+    let descriptor_pool = DescriptorPool::new(&device)?;
+    let resources = ResourcePool::new(hdr, flow_scale);
+    let shaders = ShaderPool::new();
+
+    Ok(EngineState {
+        contexts: HashMap::new(),
+        command_pool,
+        descriptor_pool,
+        shaders,
+        resources,
+        device,
+        instance,
+        generation_count,
+        flow_scale,
+        is_hdr: hdr,
+        next_id: 1,
+    })
+}
+
+/// Initialize the engine (v3.1p `LSFG_3_1P::initialize`): idempotent when
+/// already initialized, exactly like the C++ `has_value()` mutex/static
+/// check. Creates a private Vulkan instance + the device selected by
+/// `(vendorID, deviceID)`-derived uuid, one command pool, one descriptor
+/// pool, and the shared shader/resource pools.
+///
+/// # Safety
+/// Safe to call from arbitrary single-threaded layer code, but must not run
+/// concurrently on two threads: the global state machine is only guarded by
+/// the mutex after this call establishes it (same contract as the C++
+/// unsynchronized statics). Requires a loadable Vulkan loader (libvulkan).
+pub unsafe fn initialize(
+    device_uuid: u64,
+    hdr: bool,
+    flow_scale: f32,
+    generation_count: u64,
+) -> Result<()> {
+    crate::log_debug!(
+        "fgi: initialize(uuid={device_uuid:#x}, hdr={hdr}, flow_scale={flow_scale}, gen={generation_count})"
+    );
+    let mut engine = engine_lock()?;
+    if engine.is_some() {
+        crate::log_debug!("fgi: initialize: already initialized, no-op");
+        return Ok(());
+    }
+
+    match build_state(device_uuid, hdr, flow_scale, generation_count) {
+        Ok(state) => {
+            *engine = Some(state);
+            crate::log_info!("fgi: initialized");
+            Ok(())
+        }
+        Err(e) => {
+            crate::log_error!("fgi: initialize failed, no state change: {e}");
+            Err(e)
+        }
+    }
+}
+
+/// Create a fresh context (v3.1p `createContext`): imports the input fds,
+/// builds the shader chain, and registers the context under a generated id.
+pub fn create_context(
+    in0: RawFd,
+    in1: RawFd,
+    out: &[RawFd],
+    extent: vk::Extent2D,
+    format: vk::Format,
+) -> Result<i32> {
+    crate::log_debug!(
+        "fgi: create_context(extent={{w:{}, h:{}}}, format={:?}, outs={})",
+        extent.width,
+        extent.height,
+        format,
+        out.len()
+    );
+    let mut engine = engine_lock()?;
+    let Some(state) = engine.as_mut() else {
+        return Err(VulkanError::new(
+            vk::Result::ERROR_INITIALIZATION_FAILED,
+            NOT_INITIALIZED,
+        ));
+    };
+
+    let id = state.next_id;
+    state.next_id = next_id(id);
+
+    // borrow-puzzle cut: the ctx aggregate borrows the engine fields inside
+    // this scope only; the assembled Context has no engine borrows, so the
+    // map insert afterwards is clean.
+    let context = {
+        let ctxv = state.ctx();
+        Context::new(&ctxv, in0, in1, out, extent, format)?
+    };
+    // The C++ uses unordered_map::emplace (keeps an existing entry on id
+    // collision); ids cycle 1..i32::MAX so a collision cannot recur before
+    // 2^31 creations — plain insert is equivalent there.
+    state.contexts.insert(id, context);
+    crate::log_debug!("fgi: create_context -> id {id}");
+    Ok(id)
+}
+
+/// Present a context (v3.1p `presentContext`): run the frame-generation
+/// submissions for one frame. `in_sem`/`out_sem` are the opaque fd
+/// semaphores crossing into/out of the layer; the C++ int `-1` sentinel
+/// semantics are preserved (`-1` = absent).
+pub fn present_context(
+    id: i32,
+    in_sem: RawFd,
+    out_sem: &[RawFd],
+) -> Result<()> {
+    crate::log_trace!(
+        "fgi: present_context(id={id}, in_sem={in_sem}, outs={})",
+        out_sem.len()
+    );
+    let mut engine = engine_lock()?;
+    let Some(state) = engine.as_mut() else {
+        return Err(VulkanError::new(
+            vk::Result::ERROR_INITIALIZATION_FAILED,
+            NOT_INITIALIZED,
+        ));
+    };
+
+    // Borrow-split: bind the shared aggregate fields (immutable) and the
+    // contexts map (mutable) on disjoint paths, then present.
+    let ctxv = {
+        let EngineState {
+            device,
+            command_pool,
+            descriptor_pool,
+            generation_count,
+            flow_scale,
+            is_hdr,
+            shaders,
+            resources,
+            ..
+        } = state;
+        EngineCtx {
+            device: device.clone(),
+            command_pool: command_pool.clone(),
+            descriptor_pool: descriptor_pool.clone(),
+            generation_count: *generation_count,
+            flow_scale: *flow_scale,
+            is_hdr: *is_hdr,
+            shaders,
+            resources,
+        }
+    };
+    let Some(context) = state.contexts.get_mut(&id) else {
+        return Err(VulkanError::new(
+            vk::Result::ERROR_UNKNOWN,
+            "Context not found",
+        ));
+    };
+    context.present(&ctxv, in_sem, out_sem)
+}
+
+/// Delete a context (v3.1p `deleteContext`): device wait idle (drain all
+/// context submissions) then erase; a missing id is `ERROR_DEVICE_LOST`
+/// exactly like the C++.
+pub fn delete_context(id: i32) -> Result<()> {
+    crate::log_debug!("fgi: delete_context(id={id})");
+    let mut engine = engine_lock()?;
+    let Some(state) = engine.as_mut() else {
+        return Err(VulkanError::new(
+            vk::Result::ERROR_INITIALIZATION_FAILED,
+            NOT_INITIALIZED,
+        ));
+    };
+
+    if !state.contexts.contains_key(&id) {
+        return Err(VulkanError::new(
+            vk::Result::ERROR_DEVICE_LOST,
+            "No such context",
+        ));
+    }
+    device_wait_idle(&state.device)?;
+    state.contexts.remove(&id);
+    Ok(())
+}
+
+/// Deinitialize the engine (v3.1p `finalize`): device wait idle, then drop
+/// contexts/device/instance together (no-op when never initialized).
+pub fn finalize() {
+    let mut engine = match engine_lock() {
+        Ok(guard) => guard,
+        Err(e) => {
+            crate::log_error!("fgi: finalize: {e}");
+            return;
+        }
+    };
+    if engine.is_none() {
+        return;
+    }
+    if let Err(e) = device_wait_idle(&engine.as_ref().expect("checked above").device) {
+        crate::log_error!("fgi: finalize: {e}; dropping engine state anyway");
+    }
+    *engine = None;
+    crate::log_info!("fgi: finalized");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_scales_mod_8() {
+        assert_eq!(slot_of(0), 0);
+        assert_eq!(slot_of(7), 7);
+        assert_eq!(slot_of(8), 0);
+        for f in 0..64u64 {
+            assert_eq!((slot_of(f) as u64) % 8, f % 8);
+        }
+    }
+
+    #[test]
+    fn slot_cycles_like_cxx_at() {
+        // C++ data.at(frameIdx % 8) with a monotonically increasing
+        // frameIdx: slots walk 0,1,...,7,0,1,...
+        let mut expected = 0usize;
+        for f in 0..24u64 {
+            assert_eq!(slot_of(f), expected);
+            expected = (expected + 1) % 8;
+        }
+    }
+
+    #[test]
+    fn next_id_cycles_to_one() {
+        assert_eq!(next_id(1), 2);
+        assert_eq!(next_id(i32::MAX - 1), i32::MAX);
+        assert_eq!(next_id(i32::MAX), 1);
+    }
+}

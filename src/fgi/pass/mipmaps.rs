@@ -46,7 +46,7 @@ pub struct Mipmaps {
 }
 
 impl Mipmaps {
-    pub fn new(vk: &EngineCtx, in_img_0: Image, in_img_1: Image) -> Result<Self> {
+    pub fn new(vk: &EngineCtx<'_>, in_img_0: Image, in_img_1: Image) -> Result<Self> {
         let device = &vk.device;
 
         let shader_module = vk

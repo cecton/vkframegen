@@ -77,6 +77,7 @@ pub struct Posts {
     pub create_compute_pipelines: Option<vk::PFN_vkCreateComputePipelines>,
     pub destroy_pipeline: Option<vk::PFN_vkDestroyPipeline>,
     pub get_device_queue: Option<vk::PFN_vkGetDeviceQueue>,
+    pub device_wait_idle: Option<vk::PFN_vkDeviceWaitIdle>,
     pub destroy_device: Option<vk::PFN_vkDestroyDevice>,
 }
 
@@ -209,6 +210,7 @@ impl Posts {
         f.create_compute_pipelines = proc_of(unsafe { gdpa(device, c"vkCreateComputePipelines".as_ptr()) });
         f.destroy_pipeline = proc_of(unsafe { gdpa(device, c"vkDestroyPipeline".as_ptr()) });
         f.get_device_queue = proc_of(unsafe { gdpa(device, c"vkGetDeviceQueue".as_ptr()) });
+        f.device_wait_idle = proc_of(unsafe { gdpa(device, c"vkDeviceWaitIdle".as_ptr()) });
         f.destroy_device = proc_of(unsafe { gdpa(device, c"vkDestroyDevice".as_ptr()) });
         f
     }

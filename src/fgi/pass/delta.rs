@@ -91,7 +91,7 @@ pub struct Delta {
 
 impl Delta {
     pub fn new(
-        vk: &EngineCtx,
+        vk: &EngineCtx<'_>,
         in_imgs1: [[Image; 2]; 3],
         in_img2: Image,
         opt_img1: Option<Image>,

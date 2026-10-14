@@ -51,7 +51,7 @@ pub struct Alpha {
 }
 
 impl Alpha {
-    pub fn new(vk: &EngineCtx, in_img: Image) -> Result<Self> {
+    pub fn new(vk: &EngineCtx<'_>, in_img: Image) -> Result<Self> {
         let device = &vk.device;
 
         // create resources
