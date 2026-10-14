@@ -9,7 +9,7 @@ Pure-Rust Vulkan implicit layer that adds x2 frame generation (one generated
 frame per presented real frame) to any Vulkan app. Inert unless activated via
 environment variable. No overlays, no scaling, no FPS caps, no other feature.
 
-Reference implementation: ~/repos/lsfg-vk, trimmed to its performance-mode
+Reference implementation: a local C++ layer checkout, trimmed to its performance-mode
 path (the 3.1p backend). Reference redistributed frame-generation compute
 shaders are shipped pre-converted; the host DLL is never touched at runtime.
 
@@ -69,7 +69,7 @@ Mirrors reference layer semantics 1:1:
   store `vkSetDeviceLoaderData`; resolve ~30 next-layer device fn pointers
   once into a table; snapshot queue family (graphics queue from enabled
   create infos), vendorID/deviceID (device identity for the engine).
-- Activation gate: engine tables/hooks installed only when `LSFG_VK=1`.
+- Activation gate: engine tables/hooks installed only when `VKFRAMEGEN=1`.
   Otherwise the two ProcAddr exports forward everything to the chain.
 - `vkCreateSwapchainKHR`: bump `minImageCount` by +1 (clamped to surface
   max, log when clamped), OR-in `TRANSFER_SRC | TRANSFER_DST` usage bits,
@@ -123,17 +123,17 @@ Env vars (exact, final):
 
 | var | meaning |
 |---|---|
-| `LSFG_VK` | `1` = activate x2 framegen, anything else = inert |
-| `DISABLE_LSFG_VK` | `1` = force inert regardless (escape hatch) |
-| `LSFG_VK_LOG` | log destination path (optional; stderr otherwise) |
-| `LSFG_VK_LOG_LEVEL` | `trace/debug/info/warn/error` (default `info`) |
-| `LSFG_VK_FLOW_SCALE` | 0.25–1.0 float, default 1.0 |
-| `LSFG_VK_HDR` | `1` = R8_UNORM path, default off (R16G16B16A16 SFLOAT) |
+| `VKFRAMEGEN` | `1` = activate x2 framegen, anything else = inert |
+| `VKFRAMEGEN_DISABLE` | `1` = force inert regardless (escape hatch) |
+| `VKFRAMEGEN_LOG` | log destination path (optional; stderr otherwise) |
+| `VKFRAMEGEN_LOG_LEVEL` | `trace/debug/info/warn/error` (default `info`) |
+| `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0 |
+| `VKFRAMEGEN_HDR` | `1` = R8_UNORM path, default off (R16G16B16A16 SFLOAT) |
 
-`LSFG_VK_LL` was removed from the runtime contract; shader conversion is a
+No path variable exists in the runtime contract; shader conversion is a
 maintainer task only.
 
-Inert mode guarantee: with `LSFG_VK` unset, the constructor does nothing but
+Inert mode guarantee: with `VKFRAMEGEN` unset, the constructor does nothing but
 remember that fact; every hooked fn forwards to the next layer without
 allocating.
 
@@ -164,7 +164,7 @@ No logging from raw FFI shims other than entry/exit at trace level.
 
 - `target/release/libvkframegen_x2.so`
 - packaged manifest `VkLayer_vkframegen_x2.json` (absolute `library_path`,
-  `disable_environment: { "DISABLE_LSFG_VK": "1" }`)
+  `disable_environment: { "VKFRAMEGEN_DISABLE": "1" }`)
 
 into `~/.local/share/vulkan/implicit_layer.d/`.
 
@@ -174,8 +174,8 @@ into `~/.local/share/vulkan/implicit_layer.d/`.
 - Link/full-build smoke: layer builds as cdylib and exports the two ProcAddr
   symbols.
 - Real-device verification is manual by the user: run a Vulkan app
-  (e.g. vkcube) with `LSFG_VK=1` and confirm doubling, then with
-  `DISABLE_LSFG_VK=1`, then with neither (inert). Log file must show every
+  (e.g. vkcube) with `VKFRAMEGEN=1` and confirm doubling, then with
+  `VKFRAMEGEN_DISABLE=1`, then with neither (inert). Log file must show every
   state transition.
 
 ## Conventions
