@@ -327,6 +327,24 @@ impl SwapState {
         game_render_semaphores: &[vk::Semaphore],
         present_idx: u32,
     ) -> Result<vk::Result> {
+        unsafe {
+            self.present_with(p_next, queue, game_render_semaphores, present_idx, engine::present_context)
+        }
+    }
+
+    /// `present` with the engine call injected (test seam: the protocol
+    /// tests drive the routine against a stub engine and stub driver).
+    ///
+    /// # Safety
+    /// Same contract as [`SwapState::present`].
+    pub(crate) unsafe fn present_with(
+        &mut self,
+        p_next: *const c_void,
+        queue: vk::Queue,
+        game_render_semaphores: &[vk::Semaphore],
+        present_idx: u32,
+        engine_present: impl FnOnce(i32, &mut engine::FdClaim, &mut [engine::FdClaim]) -> Result<()>,
+    ) -> Result<vk::Result> {
         let next = self.dev.next;
         let device = self.dev.device;
         let graphics_queue = self.dev.graphics_queue;
@@ -366,6 +384,12 @@ impl SwapState {
         self.pass_infos[si].pre_copy_semaphores[0] = Some(
             unsafe { mini::Semaphore::export(next, device, &mut pre_copy_semaphore_fd) }?,
         );
+        // fd hygiene: every exported fd is claimed the moment it exists, so
+        // any early return before the engine import closes it exactly once
+        // (the import consumes it: driver closes on success, the import
+        // helper closes on its own failure) — never a leak, never a double
+        // close.
+        let mut in_gold = unsafe { engine::FdClaim::claim(pre_copy_semaphore_fd) };
         self.pass_infos[si].pre_copy_semaphores[1] =
             Some(unsafe { mini::Semaphore::plain(next, device) }?);
         let pre_copy_buf = unsafe { mini::CommandBuffer::new(next, device, &self.cmd_pool) }?;
@@ -405,25 +429,15 @@ impl SwapState {
         self.pass_infos[si].pre_copy_buf = Some(pre_copy_buf);
 
         // 2. render intermediary frames via the engine
-        let mut render_fds: Vec<RawFd> = vec![-1; X2_OUTS];
-        for (r, fd) in render_fds.iter_mut().enumerate() {
-            self.pass_infos[si].render_semaphores[r] = Some(
-                unsafe { mini::Semaphore::export(next, device, fd) }?,
-            );
+        let mut out_gold: Vec<engine::FdClaim> = Vec::with_capacity(X2_OUTS);
+        for r in 0..X2_OUTS {
+            let mut fd: RawFd = -1;
+            self.pass_infos[si].render_semaphores[r] =
+                Some(unsafe { mini::Semaphore::export(next, device, &mut fd) }?);
+            out_gold.push(unsafe { engine::FdClaim::claim(fd) });
         }
         let ctx_id = self.ctx_id;
-        // fd hygiene: hand every exported fd to the engine through an exactly
-        // once FdClaim. The imports consume the fds (driver closes on
-        // success, the import helper closes on its own failure); any fd the
-        // engine never reached (pre-import error) is closed by the claim
-        // drops here on the error return — never a leak, never double-close.
-        let mut in_gold = unsafe { engine::FdClaim::claim(pre_copy_semaphore_fd) };
-        let mut out_gold: Vec<engine::FdClaim> = render_fds
-            .iter()
-            .map(|&fd| unsafe { engine::FdClaim::claim(fd) })
-            .collect();
-        drop(render_fds);
-        engine::present_context(ctx_id, &mut in_gold, &mut out_gold)?;
+        engine_present(ctx_id, &mut in_gold, &mut out_gold)?;
 
         for (i, &src_out) in out_handles.iter().enumerate() {
             // 3. acquire next swapchain image
@@ -593,10 +607,311 @@ impl SwapState {
 mod tests {
     use super::*;
 
-    #[test]
-    fn x2_outs_is_one() {
-        assert_eq!(X2_OUTS, 1);
-        assert_eq!(MULTIPLIER, 2);
+    /// GPU-free protocol tests: `SwapState::present_with` runs against a
+    /// stub `NextDevice` whose entry points record every submit / acquire /
+    /// present, and a stub engine; assertions are by semaphore role.
+    mod protocol {
+        use super::*;
+        use crate::hooks::NextDevice;
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+
+        #[derive(Debug, Clone, PartialEq)]
+        enum Ev {
+            Submit { waits: Vec<u64>, signals: Vec<u64> },
+            Engine { in_sem: Option<u64>, out_sems: Vec<u64> },
+            Acquire { signal: u64 },
+            Present { waits: Vec<u64>, image: u32, app_pnext: bool },
+        }
+
+        const GAME_SEM: u64 = 0x77;
+        const ACQUIRED_IMAGE: u32 = 2;
+        const SWAP_IMAGES: u32 = 3;
+
+        thread_local! {
+            static EVS: RefCell<Vec<Ev>> = const { RefCell::new(Vec::new()) };
+            static NEXT_HANDLE: RefCell<u64> = const { RefCell::new(0x1000) };
+            static FD_SEM: RefCell<HashMap<i32, u64>> = RefCell::new(HashMap::new());
+            static EXPORTED: RefCell<usize> = const { RefCell::new(0) };
+            /// fail the n-th vkGetSemaphoreFdKHR call (1-based; 0 = never)
+            static FAIL_FD_AT: RefCell<usize> = const { RefCell::new(0) };
+        }
+
+        fn record(ev: Ev) {
+            EVS.with(|e| e.borrow_mut().push(ev));
+        }
+        fn fresh() -> u64 {
+            NEXT_HANDLE.with(|n| {
+                *n.borrow_mut() += 1;
+                *n.borrow()
+            })
+        }
+        fn raws(p: *const vk::Semaphore, n: u32) -> Vec<u64> {
+            if n == 0 {
+                return Vec::new();
+            }
+            unsafe { std::slice::from_raw_parts(p, n as usize) }.iter().map(|s| s.as_raw()).collect()
+        }
+
+        /// Per-test-thread marker directory: exported fds point at files in
+        /// it, so leak checks find them in /proc/self/fd regardless of
+        /// fd-number reuse by tests running in parallel.
+        fn marker_dir() -> std::path::PathBuf {
+            std::env::temp_dir().join(format!(
+                "vkframegen-test-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ))
+        }
+        fn marked_fd() -> i32 {
+            let dir = marker_dir();
+            std::fs::create_dir_all(&dir).unwrap();
+            let n = EXPORTED.with(|e| {
+                *e.borrow_mut() += 1;
+                *e.borrow()
+            });
+            std::fs::File::create(dir.join(format!("sem{n}"))).unwrap().into_raw_fd()
+        }
+        fn open_marked() -> usize {
+            let dir = marker_dir();
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
+                .filter(|t| t.starts_with(&dir))
+                .count()
+        }
+        fn devnull() -> i32 {
+            std::fs::File::open("/dev/null").unwrap().into_raw_fd()
+        }
+
+        unsafe extern "system" fn create_semaphore(_: vk::Device, _: *const vk::SemaphoreCreateInfo<'_>, _: *const vk::AllocationCallbacks<'_>, out: *mut vk::Semaphore) -> vk::Result {
+            unsafe { *out = vk::Semaphore::from_raw(fresh()) };
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn destroy_semaphore(_: vk::Device, _: vk::Semaphore, _: *const vk::AllocationCallbacks<'_>) {}
+        unsafe extern "system" fn get_semaphore_fd(_: vk::Device, info: *const vk::SemaphoreGetFdInfoKHR<'_>, fd: *mut i32) -> vk::Result {
+            let call = EXPORTED.with(|e| *e.borrow()) + 1;
+            if FAIL_FD_AT.with(|f| *f.borrow()) == call {
+                return vk::Result::ERROR_OUT_OF_HOST_MEMORY;
+            }
+            let f = marked_fd();
+            FD_SEM.with(|m| m.borrow_mut().insert(f, unsafe { (*info).semaphore.as_raw() }));
+            unsafe { *fd = f };
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn allocate_cmd(_: vk::Device, _: *const vk::CommandBufferAllocateInfo<'_>, out: *mut vk::CommandBuffer) -> vk::Result {
+            unsafe { *out = vk::CommandBuffer::from_raw(fresh()) };
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn free_cmd(_: vk::Device, _: vk::CommandPool, _: u32, _: *const vk::CommandBuffer) {}
+        unsafe extern "system" fn begin_cmd(_: vk::CommandBuffer, _: *const vk::CommandBufferBeginInfo<'_>) -> vk::Result {
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn end_cmd(_: vk::CommandBuffer) -> vk::Result {
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn set_loader_data(_: vk::Device, _: *mut c_void) -> vk::Result {
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn barrier(_: vk::CommandBuffer, _: vk::PipelineStageFlags, _: vk::PipelineStageFlags, _: vk::DependencyFlags, _: u32, _: *const vk::MemoryBarrier<'_>, _: u32, _: *const vk::BufferMemoryBarrier<'_>, _: u32, _: *const vk::ImageMemoryBarrier<'_>) {}
+        unsafe extern "system" fn blit(_: vk::CommandBuffer, _: vk::Image, _: vk::ImageLayout, _: vk::Image, _: vk::ImageLayout, _: u32, _: *const vk::ImageBlit, _: vk::Filter) {}
+        unsafe extern "system" fn queue_submit(_: vk::Queue, _: u32, s: *const vk::SubmitInfo<'_>, _: vk::Fence) -> vk::Result {
+            let s = unsafe { &*s };
+            record(Ev::Submit {
+                waits: raws(s.p_wait_semaphores, s.wait_semaphore_count),
+                signals: raws(s.p_signal_semaphores, s.signal_semaphore_count),
+            });
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn acquire(_: vk::Device, _: vk::SwapchainKHR, _: u64, sem: vk::Semaphore, _: vk::Fence, idx: *mut u32) -> vk::Result {
+            unsafe { *idx = ACQUIRED_IMAGE };
+            record(Ev::Acquire { signal: sem.as_raw() });
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn queue_present(_: vk::Queue, p: *const vk::PresentInfoKHR<'_>) -> vk::Result {
+            let p = unsafe { &*p };
+            record(Ev::Present {
+                waits: raws(p.p_wait_semaphores, p.wait_semaphore_count),
+                image: unsafe { *p.p_image_indices },
+                app_pnext: !p.p_next.is_null(),
+            });
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn create_pool(_: vk::Device, _: *const vk::CommandPoolCreateInfo<'_>, _: *const vk::AllocationCallbacks<'_>, out: *mut vk::CommandPool) -> vk::Result {
+            unsafe { *out = vk::CommandPool::from_raw(fresh()) };
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn destroy_pool(_: vk::Device, _: vk::CommandPool, _: *const vk::AllocationCallbacks<'_>) {}
+        unsafe extern "system" fn create_image(_: vk::Device, _: *const vk::ImageCreateInfo<'_>, _: *const vk::AllocationCallbacks<'_>, out: *mut vk::Image) -> vk::Result {
+            unsafe { *out = vk::Image::from_raw(fresh()) };
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn destroy_image(_: vk::Device, _: vk::Image, _: *const vk::AllocationCallbacks<'_>) {}
+        unsafe extern "system" fn mem_reqs(_: vk::Device, _: vk::Image, r: *mut vk::MemoryRequirements) {
+            unsafe {
+                (*r).memory_type_bits = 1;
+                (*r).size = 64;
+            }
+        }
+        unsafe extern "system" fn allocate_memory(_: vk::Device, _: *const vk::MemoryAllocateInfo<'_>, _: *const vk::AllocationCallbacks<'_>, out: *mut vk::DeviceMemory) -> vk::Result {
+            unsafe { *out = vk::DeviceMemory::from_raw(fresh()) };
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn bind_image_mem(_: vk::Device, _: vk::Image, _: vk::DeviceMemory, _: u64) -> vk::Result {
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn free_memory(_: vk::Device, _: vk::DeviceMemory, _: *const vk::AllocationCallbacks<'_>) {}
+        unsafe extern "system" fn get_memory_fd(_: vk::Device, _: *const vk::MemoryGetFdInfoKHR<'_>, fd: *mut i32) -> vk::Result {
+            unsafe { *fd = devnull() };
+            vk::Result::SUCCESS
+        }
+
+        fn stub_dev() -> DevCtx {
+            // invariant: NextDevice is all Option<fn>; zeroed == every slot None
+            let mut n: NextDevice = unsafe { std::mem::zeroed() };
+            n.create_semaphore = Some(create_semaphore);
+            n.destroy_semaphore = Some(destroy_semaphore);
+            n.get_semaphore_fd = Some(get_semaphore_fd);
+            n.allocate_cmd = Some(allocate_cmd);
+            n.free_cmd = Some(free_cmd);
+            n.begin_cmd = Some(begin_cmd);
+            n.end_cmd = Some(end_cmd);
+            n.set_device_loader_data = Some(set_loader_data);
+            n.cmd_pipeline_barrier = Some(barrier);
+            n.cmd_blit_image = Some(blit);
+            n.queue_submit = Some(queue_submit);
+            n.acquire_next_image = Some(acquire);
+            n.queue_present = Some(queue_present);
+            n.create_cmd_pool = Some(create_pool);
+            n.destroy_cmd_pool = Some(destroy_pool);
+            n.create_image = Some(create_image);
+            n.destroy_image = Some(destroy_image);
+            n.image_mem_reqs = Some(mem_reqs);
+            n.allocate_memory = Some(allocate_memory);
+            n.bind_image_mem = Some(bind_image_mem);
+            n.free_memory = Some(free_memory);
+            n.get_memory_fd = Some(get_memory_fd);
+            let mut memory_types = [vk::MemoryType::default(); vk::MAX_MEMORY_TYPES];
+            memory_types[0].property_flags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+            let pd_mem_props = vk::PhysicalDeviceMemoryProperties {
+                memory_type_count: 1,
+                memory_types,
+                ..Default::default()
+            };
+            DevCtx {
+                device: vk::Device::from_raw(1),
+                next: n,
+                physical_device: vk::PhysicalDevice::from_raw(2),
+                graphics_queue: vk::Queue::from_raw(3),
+                graphics_family: 0,
+                pd_mem_props,
+            }
+        }
+
+        fn stub_state() -> SwapState {
+            let dev = stub_dev();
+            let extent = vk::Extent2D { width: 8, height: 8 };
+            let image = || {
+                let mut fd = -1;
+                let img = unsafe {
+                    mini::Image::export_new(dev.next, dev.device, &dev.pd_mem_props, extent, format_for(false), vk::ImageUsageFlags::TRANSFER_DST, vk::ImageAspectFlags::COLOR, &mut fd)
+                }
+                .unwrap();
+                drop(unsafe { OwnedFd::from_raw_fd(fd) });
+                img
+            };
+            SwapState {
+                dev,
+                swapchain: vk::SwapchainKHR::from_raw(4),
+                swapchain_images: (0..u64::from(SWAP_IMAGES)).map(|i| vk::Image::from_raw(0x9000 + i)).collect(),
+                extent,
+                frame_0: image(),
+                frame_1: image(),
+                out_n: vec![image()],
+                ctx_id: 7,
+                frame_idx: AtomicU64::new(0),
+                pass_infos: std::array::from_fn(|_| PassInfo::new_with_outs(X2_OUTS)),
+                cmd_pool: unsafe { mini::CommandPool::new(dev.next, dev.device, 0) }.unwrap(),
+            }
+        }
+
+        /// Stub engine: consumes the claims exactly like the real import
+        /// would and records which semaphores crossed the boundary.
+        fn stub_engine(_: i32, inp: &mut engine::FdClaim, outs: &mut [engine::FdClaim]) -> Result<()> {
+            let sem = |c: &mut engine::FdClaim| {
+                let fd = c.take_raw();
+                let s = FD_SEM.with(|m| m.borrow()[&fd]);
+                drop(unsafe { OwnedFd::from_raw_fd(fd) });
+                s
+            };
+            record(Ev::Engine {
+                in_sem: inp.is_some().then(|| sem(inp)),
+                out_sems: outs.iter_mut().map(sem).collect(),
+            });
+            Ok(())
+        }
+
+        /// The reference present routine (lsfg-vk src/context.cpp
+        /// `LsContext::present`), asserted by semaphore role rather than by
+        /// handle value, over more than one wrap of the 8-slot pass table.
+        #[test]
+        fn present_follows_reference_protocol() {
+            let mut st = stub_state();
+            let mut prev_pre_copy_1 = None;
+            for f in 0..(SLOT_COUNT as u32 + 2) {
+                EVS.with(|e| e.borrow_mut().clear());
+                let app_idx = f % SWAP_IMAGES;
+                let res = unsafe {
+                    st.present_with(std::ptr::dangling(), vk::Queue::from_raw(3), &[vk::Semaphore::from_raw(GAME_SEM)], app_idx, stub_engine)
+                };
+                assert_eq!(res.unwrap(), vk::Result::SUCCESS);
+                let ev = EVS.with(|e| e.borrow().clone());
+                let [
+                    Ev::Submit { waits: pre_w, signals: pre_s },
+                    Ev::Engine { in_sem: Some(engine_in), out_sems },
+                    Ev::Acquire { signal: acq },
+                    Ev::Submit { waits: post_w, signals: post_s },
+                    Ev::Present { waits: gen_w, image: gen_img, app_pnext: true },
+                    Ev::Present { waits: real_w, image: real_img, app_pnext: false },
+                ] = ev.as_slice()
+                else {
+                    panic!("frame {f}: unexpected call sequence {ev:#?}");
+                };
+                // 1. pre-copy waits the game semaphores (+ previous slot's preCopy[1])
+                let mut want = vec![GAME_SEM];
+                want.extend(prev_pre_copy_1);
+                assert_eq!(pre_w, &want, "frame {f}: pre-copy waits");
+                assert_eq!(pre_s.len(), 2, "frame {f}: pre-copy signals");
+                // 2. engine consumes preCopy[0] (exported), hands back render[0]
+                assert_eq!(*engine_in, pre_s[0], "frame {f}: engine input is preCopy[0]");
+                assert_eq!(out_sems.len(), X2_OUTS);
+                // 3+4. post-copy waits [acquire, render]; signals [postCopy, prevPostCopy]
+                assert_eq!(post_w, &vec![*acq, out_sems[0]], "frame {f}: post-copy waits");
+                assert_eq!(post_s.len(), 2, "frame {f}: post-copy signals");
+                // 5. generated frame: waits postCopy, acquired image, carries app pNext
+                assert_eq!(gen_w, &vec![post_s[0]], "frame {f}: generated present waits");
+                assert_eq!(*gen_img, ACQUIRED_IMAGE);
+                // 6. real frame: waits prevPostCopy, app's own image index
+                assert_eq!(real_w, &vec![post_s[1]], "frame {f}: real present waits");
+                assert_eq!(*real_img, app_idx);
+                prev_pre_copy_1 = Some(pre_s[1]);
+            }
+            assert_eq!(st.frame_idx(), u64::from(SLOT_COUNT as u32 + 2));
+        }
+
+        /// An export failure after the pre-copy fd exists must close that fd
+        /// (no engine import ever happens) and must not advance the frame.
+        #[test]
+        fn present_error_path_closes_exported_fds() {
+            let mut st = stub_state();
+            FAIL_FD_AT.with(|f| *f.borrow_mut() = 2); // pre-copy export ok, render export fails
+            let res = unsafe { st.present_with(std::ptr::dangling(), vk::Queue::from_raw(3), &[], 0, stub_engine) };
+            assert!(res.is_err());
+            assert_eq!(EXPORTED.with(|e| *e.borrow()), 1, "one semaphore fd was exported");
+            assert_eq!(open_marked(), 0, "exported semaphore fd still open after error");
+            assert_eq!(st.frame_idx(), 0);
+        }
     }
 
     #[test]
