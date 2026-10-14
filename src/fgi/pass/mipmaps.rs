@@ -11,6 +11,14 @@ use crate::fgi::pass::EngineCtx;
 use crate::fgi::utils::BarrierBuilder;
 
 /// Descriptor-type table, mirroring the C++ `getShader("mipmaps")` call.
+pub(crate) fn input_for_frame<'a>(
+    frame_count: u64,
+    even: &'a Image,
+    odd: &'a Image,
+) -> &'a Image {
+    if frame_count.is_multiple_of(2) { even } else { odd }
+}
+
 pub(crate) fn mipmaps_shader_table() -> &'static [(usize, vk::DescriptorType)] {
     &[
         (1, vk::DescriptorType::UNIFORM_BUFFER),
@@ -113,11 +121,7 @@ impl Mipmaps {
         let threads_y = (flow_extent.height + 63) >> 6;
 
         BarrierBuilder::new(buf)
-            .add_w2r(if !frame_count.is_multiple_of(2) {
-                &self.in_img_0
-            } else {
-                &self.in_img_1
-            })
+            .add_w2r(input_for_frame(frame_count, &self.in_img_0, &self.in_img_1))
             .add_r2w_all(&self.out_imgs)
             .build()?;
 

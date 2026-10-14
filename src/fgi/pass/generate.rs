@@ -80,13 +80,23 @@ impl Generate {
         let extent = in_img1.get_extent();
         let mut out_imgs = Vec::with_capacity(vk.generation_count as usize);
         for i in 0..vk.generation_count {
+            let fd = if fds.is_empty() {
+                -1
+            } else {
+                fds.get(i as usize).copied().ok_or_else(|| {
+                    crate::fgi::error::VulkanError::new(
+                        vk::Result::ERROR_INITIALIZATION_FAILED,
+                        format!("fd missing for generation index {i}"),
+                    )
+                })?
+            };
             out_imgs.push(Image::from_fd(
                 device,
                 extent,
                 format,
                 vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED,
                 vk::ImageAspectFlags::COLOR,
-                fds.get(i as usize).copied().unwrap_or(-1),
+                fd,
             )?);
         }
 
