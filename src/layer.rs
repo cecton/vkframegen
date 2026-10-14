@@ -69,9 +69,6 @@ fn layer_get_instance_proc_addr(
         let addr = f.unwrap_or_else(|| unsafe { crate::hooks::next_gipa_for(instance, name) });
         addr as isize as *const std::ffi::c_void
     };
-    if !read().enabled {
-        return forward(crate::hooks::instance_fn(&lookup));
-    }
     forward(crate::hooks::instance_fn(&lookup))
 }
 
@@ -109,8 +106,8 @@ fn layer_get_device_proc_addr(device: vk::Device, name: *const c_char) -> *const
         let addr = f.unwrap_or_else(|| unsafe { crate::hooks::next_gpa_for(device, name) });
         addr as isize as *const std::ffi::c_void
     };
-    if !read().enabled {
-        return forward(crate::hooks::device_fn(&lookup));
+    if let Some(f) = crate::hooks::destroy_fn(&lookup) {
+        return forward(Some(f));
     }
     forward(crate::hooks::device_fn(&lookup))
 }

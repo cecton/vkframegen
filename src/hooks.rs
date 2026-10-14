@@ -25,6 +25,10 @@ type PfnCreateSwapchain = unsafe extern "system" fn(
     *const AllocationCallbacks<'_>,
     *mut vk::SwapchainKHR,
 ) -> vk::Result;
+type PfnDestroyInstance =
+    unsafe extern "system" fn(vk::Instance, *const AllocationCallbacks<'_>);
+type PfnDestroyDevice =
+    unsafe extern "system" fn(vk::Device, *const AllocationCallbacks<'_>);
 type PfnQueuePresent =
     unsafe extern "system" fn(vk::Queue, *const vk::PresentInfoKHR<'_>) -> vk::Result;
 type PfnAcquireNextImage = unsafe extern "system" fn(
@@ -243,6 +247,8 @@ pub struct NextDevice {
             *mut u32,
         ) -> vk::Result,
     >,
+    pub destroy_device:
+        Option<unsafe extern "system" fn(vk::Device, *const AllocationCallbacks<'_>)>,
     pub set_device_loader_data:
         Option<unsafe extern "system" fn(vk::Device, *mut std::ffi::c_void) -> vk::Result>,
 }
@@ -276,6 +282,7 @@ impl NextDevice {
             cmd_pipeline_barrier: None,
             cmd_blit_image: None,
             acquire_next_image: None,
+            destroy_device: None,
             set_device_loader_data: None,
         }
     }
@@ -351,11 +358,15 @@ pub fn instance_fn(name: &str) -> Option<usize> {
         "vkGetDeviceProcAddr" => Some(layer::layer_vkGetDeviceProcAddr as PfnGdpa as usize),
         "vkCreateInstance" => Some(hook_vkCreateInstance_inner as PfnCreateInstance as usize),
         "vkCreateDevice" => Some(hook_vkCreateDevice_inner as PfnCreateDevice as usize),
+        "vkDestroyInstance" => Some(hook_vkDestroyInstance_inner as PfnDestroyInstance as usize),
         _ => None,
     }
 }
 
 pub fn device_fn(name: &str) -> Option<usize> {
+    if !layer::read().enabled {
+        return None;
+    }
     match name {
         "vkCreateSwapchainKHR" => {
             Some(hook_vkCreateSwapchainKHR_inner as PfnCreateSwapchain as usize)
@@ -364,6 +375,13 @@ pub fn device_fn(name: &str) -> Option<usize> {
         "vkAcquireNextImageKHR" => {
             Some(hook_vkAcquireNextImageKHR_inner as PfnAcquireNextImage as usize)
         }
+        _ => None,
+    }
+}
+
+pub fn destroy_fn(name: &str) -> Option<usize> {
+    match name {
+        "vkDestroyDevice" => Some(hook_vkDestroyDevice_inner as PfnDestroyDevice as usize),
         _ => None,
     }
 }
@@ -690,6 +708,8 @@ pub unsafe fn hook_vkCreateInstance_body(
         let raw = instance.as_raw();
         let mut table = next;
         table.create_instance = Some(create_next);
+        table.destroy_instance =
+            resolve_instance_fn::<PfnDestroyInstance>(gipa, instance, "vkDestroyInstance");
         let create_device_next =
             resolve_instance_fn::<PfnCreateDevice>(gipa, instance, "vkCreateDevice");
         table.create_device = create_device_next;
@@ -748,7 +768,6 @@ fn hook_vkCreateDevice_body(
             return vk::Result::ERROR_INITIALIZATION_FAILED;
         }
     };
-    let _ = next.gpa;
     let create_next = match global_next_create_device() {
         Some(f) => f,
         None => {
@@ -760,7 +779,12 @@ fn hook_vkCreateDevice_body(
     let res = unsafe { create_next(physical_device, p_create_info, p_allocator, p_device) };
     if res == vk::Result::SUCCESS && !p_device.is_null() {
         let raw = unsafe { *p_device }.as_raw();
-        register_device(raw as isize, next);
+        let mut table = next;
+        if let Some(gpa) = table.gpa {
+            table.destroy_device =
+                resolve_device_fn::<PfnDestroyDevice>(gpa, unsafe { *p_device }, "vkDestroyDevice");
+        }
+        register_device(raw as isize, table);
         if enabled {
             log_info!("device {raw:#x} created active");
         } else {
@@ -858,6 +882,108 @@ extern "system" fn hook_vkAcquireNextImageKHR_inner(
 ) -> vk::Result {
     let _ = (device, swapchain, timeout, semaphore, fence, p_image_index);
     vk::Result::ERROR_INITIALIZATION_FAILED
+}
+
+#[allow(non_snake_case)]
+extern "system" fn hook_vkDestroyInstance_inner(
+    instance: vk::Instance,
+    p_allocator: *const AllocationCallbacks<'_>,
+) {
+    let body = || unsafe { hook_vkDestroyInstance_body(instance, p_allocator) };
+    if std::panic::catch_unwind(body).is_err() {
+        log_error!("panic in hook_vkDestroyInstance; instance destroy may be incomplete");
+    }
+}
+
+#[allow(non_snake_case)]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn hook_vkDestroyInstance_body(
+    instance: vk::Instance,
+    p_allocator: *const AllocationCallbacks<'_>,
+) {
+    let raw = instance.as_raw() as isize;
+    let removed = {
+        let mut guard = instance_map().lock().unwrap_or_else(|p| p.into_inner());
+        guard.remove(&raw)
+    };
+    let destroy = match removed.and_then(|n| n.destroy_instance) {
+        Some(f) => Some(f),
+        None => {
+            log_debug!(
+                "vkDestroyInstance: no captured destroy for instance {raw:#x}; resolving via chain"
+            );
+            resolve_destroy_via_gipa::<PfnDestroyInstance>(instance, "vkDestroyInstance")
+        }
+    };
+    if let Some(f) = destroy {
+        unsafe { f(instance, p_allocator) };
+        log_debug!("instance {raw:#x} destroyed; registry evicted");
+    } else {
+        log_error!(
+            "vkDestroyInstance: no chain vkDestroyInstance for {raw:#x}; forwarding impossible"
+        );
+    }
+}
+
+#[allow(non_snake_case)]
+extern "system" fn hook_vkDestroyDevice_inner(
+    device: vk::Device,
+    p_allocator: *const AllocationCallbacks<'_>,
+) {
+    let body = || unsafe { hook_vkDestroyDevice_body(device, p_allocator) };
+    if std::panic::catch_unwind(body).is_err() {
+        log_error!("panic in hook_vkDestroyDevice; device destroy may be incomplete");
+    }
+}
+
+#[allow(non_snake_case)]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn hook_vkDestroyDevice_body(
+    device: vk::Device,
+    p_allocator: *const AllocationCallbacks<'_>,
+) {
+    let raw = device.as_raw() as isize;
+    let removed = {
+        let mut guard = device_map().lock().unwrap_or_else(|p| p.into_inner());
+        guard.remove(&raw)
+    };
+    remove_dev_ctx(raw);
+    remove_swapchain_ctx(raw);
+    let destroy = match removed.and_then(|n| n.destroy_device) {
+        Some(f) => Some(f),
+        None => {
+            log_debug!(
+                "vkDestroyDevice: no captured destroy for device {raw:#x}; resolving via chain"
+            );
+            resolve_destroy_via_gpa::<PfnDestroyDevice>(device, "vkDestroyDevice")
+        }
+    };
+    if let Some(f) = destroy {
+        unsafe { f(device, p_allocator) };
+        log_debug!("device {raw:#x} destroyed; registry evicted");
+    } else {
+        log_error!("vkDestroyDevice: no chain vkDestroyDevice for {raw:#x}; forwarding impossible");
+    }
+}
+
+fn resolve_destroy_via_gipa<T: Copy>(instance: vk::Instance, name: &str) -> Option<T> {
+    let cname = std::ffi::CString::new(name).ok()?;
+    let addr = unsafe { next_gipa_for(instance, cname.as_ptr()) };
+    if addr == 0 {
+        return None;
+    }
+    let f: T = unsafe { std::mem::transmute_copy::<usize, T>(&addr) };
+    Some(f)
+}
+
+fn resolve_destroy_via_gpa<T: Copy>(device: vk::Device, name: &str) -> Option<T> {
+    let cname = std::ffi::CString::new(name).ok()?;
+    let addr = unsafe { next_gpa_for(device, cname.as_ptr()) };
+    if addr == 0 {
+        return None;
+    }
+    let f: T = unsafe { std::mem::transmute_copy::<usize, T>(&addr) };
+    Some(f)
 }
 
 fn name_cstr(name: *const c_char) -> String {

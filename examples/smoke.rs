@@ -1,7 +1,4 @@
-use ash::{
-    prelude::VkResult,
-    vk::{self, Handle},
-};
+use ash::vk::{self, Handle};
 use std::ffi::{CStr, CString};
 
 fn main() {
