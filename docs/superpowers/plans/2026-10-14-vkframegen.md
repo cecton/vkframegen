@@ -246,7 +246,7 @@ Tool reuses the reference's thirdparty DXVK-DXBC compiler + pe-parse (paths belo
 cmake_minimum_required(VERSION 3.10)
 project(vkfg_shadertool LANGUAGES CXX)
 add_compile_options(-fPIC -Wno-deprecated-declarations)
-set(REF $ENV{HOME}/repos/the reference C++ checkout)
+set(REF $ENV{VKG_REF})
 add_subdirectory(${REF}/thirdparty/dxbc EXCLUDE_FROM_ALL)
 add_subdirectory(${REF}/thirdparty/pe-parse/pe-parser-library EXCLUDE_FROM_ALL)
 add_executable(tool main.cpp ${REF}/src/extract/trans.cpp)
