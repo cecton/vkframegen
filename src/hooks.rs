@@ -819,6 +819,48 @@ struct RawDeviceLink {
 const VK_LAYER_LINK_INFO: std::ffi::c_int = 0;
 const VK_LOADER_DATA_CALLBACK: std::ffi::c_int = 1;
 
+/// Instance extensions we must request for the engine path (reference
+/// `myvkCreateInstance` list): pd-props2 (graphics queue discovery) and the
+/// external *capabilities* filters.
+const INSTANCE_EXTS: &[*const c_char] = &[
+    c"VK_KHR_get_physical_device_properties2".as_ptr(),
+    c"VK_KHR_external_memory_capabilities".as_ptr(),
+    c"VK_KHR_external_semaphore_capabilities".as_ptr(),
+];
+
+/// Device extensions we must request on the engine path (reference
+/// `myvkCreateDevicePre` list): the fd/fence handoff machinery.
+const DEVICE_EXTS: &[*const c_char] = &[
+    c"VK_KHR_external_memory".as_ptr(),
+    c"VK_KHR_external_memory_fd".as_ptr(),
+    c"VK_KHR_external_semaphore".as_ptr(),
+    c"VK_KHR_external_semaphore_fd".as_ptr(),
+];
+
+/// Extend an enabled-extension list with the required names, deduplicating by
+/// byte content (reference `Utils::addExtensions`: an extension the app already
+/// requested must not appear twice).
+fn add_extensions(
+    src: *const *const c_char,
+    count: u32,
+    required: &[*const c_char],
+) -> Vec<*const c_char> {
+    let mut exts: Vec<*const c_char> = if src.is_null() || count == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(src, count as usize) }.to_vec()
+    };
+    for &req in required {
+        if !exts
+            .iter()
+            .any(|e| unsafe { CStr::from_ptr(*e) } == unsafe { CStr::from_ptr(req) })
+        {
+            exts.push(req);
+        }
+    }
+    exts
+}
+
 pub fn capture_instance_link(info: &vk::InstanceCreateInfo<'_>) -> Option<NextInstance> {
     let mut p = info.p_next.cast::<BaseInStructure>();
     while !p.is_null() {
@@ -973,7 +1015,43 @@ pub unsafe fn hook_vkCreateInstance_body(
             return vk::Result::ERROR_INITIALIZATION_FAILED;
         }
     };
-    let res = unsafe { create_next(p_create_info, p_allocator, p_instance) };
+
+    // Active path: request the instance extensions the engine needs
+    // (reference `myvkCreateInstance`) and clear the MESA present-mode
+    // override so our FIFO enforcement is not fought (reference ctor).
+    // Inert: forward the app's create info untouched.
+    let enabled = layer::read().enabled;
+    if enabled {
+        unsafe { std::env::remove_var("MESA_VK_WSI_PRESENT_MODE") };
+        log_info!("MESA_VK_WSI_PRESENT_MODE removed");
+    }
+    let ext_buf: Vec<*const c_char>;
+    let mut modified_info: vk::InstanceCreateInfo<'_> = unsafe { *p_create_info };
+    let info_to_use: *const vk::InstanceCreateInfo<'_> = if enabled {
+        ext_buf = add_extensions(
+            info.pp_enabled_extension_names,
+            info.enabled_extension_count,
+            INSTANCE_EXTS,
+        );
+        let before = modified_info.enabled_extension_count;
+        modified_info.enabled_extension_count = ext_buf.len() as u32;
+        modified_info.pp_enabled_extension_names = ext_buf.as_ptr();
+        let added = ext_buf.len() as u32 - before;
+        if added > 0 {
+            log_info!("vkCreateInstance: added {added} instance extension(s)");
+        }
+        &modified_info
+    } else {
+        p_create_info
+    };
+
+    let res = unsafe { create_next(info_to_use, p_allocator, p_instance) };
+    if res == vk::Result::ERROR_EXTENSION_NOT_PRESENT {
+        log_error!(
+            "vkCreateInstance: required Vulkan instance extensions are not present; \
+             GPU driver is not supported"
+        );
+    }
     if res == vk::Result::SUCCESS && !p_instance.is_null() {
         let instance = unsafe { *p_instance };
         let raw = instance.as_raw();
@@ -994,7 +1072,6 @@ pub unsafe fn hook_vkCreateInstance_body(
                 ) -> vk::Result as usize,
             );
         }
-        let enabled = layer::read().enabled;
         if enabled {
             log_info!("instance {raw:#x} created active");
         } else {
@@ -1050,7 +1127,37 @@ fn hook_vkCreateDevice_body(
         }
     };
     let enabled = layer::read().enabled;
-    let res = unsafe { create_next(physical_device, p_create_info, p_allocator, p_device) };
+
+    // Active path: request the device extensions the engine needs (reference
+    // `myvkCreateDevicePre`), deduplicated against the app's list. Inert:
+    // forward the app's create info untouched.
+    let ext_buf: Vec<*const c_char>;
+    let mut modified_info: vk::DeviceCreateInfo<'_> = unsafe { *p_create_info };
+    let info_to_use: *const vk::DeviceCreateInfo<'_> = if enabled {
+        ext_buf = add_extensions(
+            info.pp_enabled_extension_names,
+            info.enabled_extension_count,
+            DEVICE_EXTS,
+        );
+        let before = modified_info.enabled_extension_count;
+        modified_info.enabled_extension_count = ext_buf.len() as u32;
+        modified_info.pp_enabled_extension_names = ext_buf.as_ptr();
+        let added = ext_buf.len() as u32 - before;
+        if added > 0 {
+            log_info!("vkCreateDevice: added {added} device extension(s)");
+        }
+        &modified_info
+    } else {
+        p_create_info
+    };
+
+    let res = unsafe { create_next(physical_device, info_to_use, p_allocator, p_device) };
+    if res == vk::Result::ERROR_EXTENSION_NOT_PRESENT {
+        log_error!(
+            "vkCreateDevice: required Vulkan device extensions are not present; \
+             GPU driver is not supported"
+        );
+    }
     if res == vk::Result::SUCCESS && !p_device.is_null() {
         let raw = unsafe { *p_device }.as_raw();
         let mut table = next;
