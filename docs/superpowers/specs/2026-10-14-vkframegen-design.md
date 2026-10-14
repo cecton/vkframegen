@@ -45,7 +45,7 @@ Modules:
 
 ### Shaders
 
-22 SPIR-V blobs (4 alpha + 5 beta + 5 gamma + 10 delta + generate + mipmaps),
+26 SPIR-V blobs (1 mipmaps + 4 alpha + 5 beta + 5 gamma + 10 delta + generate;
 pre-translated once (out of band, dev machine) and committed
 under `src/shaders/`: `mipmaps`, `alpha0..alpha3`, `beta0..beta4`,
 `gamma0..gamma4`, `delta0..delta9`, `generate`. Binding indices are already (out of band, dev machine) and committed
