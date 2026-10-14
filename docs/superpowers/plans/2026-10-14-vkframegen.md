@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2024, `ash` crate (types only — `ash::vk` submodule; no loader runtime), zero other runtime deps. C++ toolchain (g++ 15.3, cmake) needed once for shader blob generation, not shipped.
 
-**Reference material (read-only, local):** the checkout at `~/repos/lsfg-vk`. Never copy its names, strings, or branding into vkframegen code. Its C++ files are the porting source for tasks 5–8.
+**Reference material (read-only, local):** the reference C++ checkout, path supplied at dispatch time in `VKG_REF` env (never hardcoded in committed files). Its name, strings, and branding must never be copied into vkframegen code. Its C++ files are the porting source for tasks 4–8. The source DLL for shader blobs is likewise passed at dispatch time in `VKG_DLL`.
 
 ## Global Constraints (from spec, verbatim)
 
@@ -129,7 +129,7 @@ pub mod log;
 
 **Interfaces:**
 - Consumes: `config::Config`, `log` macros.
-- Produces: `#[no_mangle] #[unsafe(no_mangle)] pub extern "system" fn layer_vkGetInstanceProcAddr(instance: vk::Instance, name: *const c_char) -> usize` and the matching `layer_vkGetDeviceProcAddr(device: vk::Device, name: *const c_char) -> usize` (value reinterpret as vulkan PFN; the two exported symbol names are mandated by the manifest `functions` map). `hooks::instance_fn(&str) -> Option<usize>` used by later tasks.
+- Produces: `#[unsafe(no_mangle)] pub extern "system" fn layer_vkGetInstanceProcAddr(instance: vk::Instance, name: *const c_char) -> usize` and the matching `layer_vkGetDeviceProcAddr(device: vk::Device, name: *const c_char) -> usize` (value reinterpret as vulkan PFN; the two exported symbol names are mandated by the manifest `functions` map). `hooks::instance_fn(&str) -> Option<usize>` used by later tasks.
 
 - [ ] **Step 1: Manifest JSON** (copy shape, absolute paths, disable env):
 
@@ -173,7 +173,7 @@ use std::os::raw::c_char;
 use ash::vk;
 use crate::config;
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn layer_vkGetInstanceProcAddr(
     instance: vk::Instance, name: *const c_char,
 ) -> *const std::ffi::c_void {
@@ -198,7 +198,7 @@ Both enabled and inert branches stay in the export map for `vkCreateInstance` on
 
 Gate: if `!config(Config::global()).enabled` → return `next_gipa(instance, name)` *(pulled from the layer link info stored on first vkCreateInstance hook — inert mode never stores one; for inert instances the ProcAddr fns simply forward to the next GIPA obtained from the standard loader-internal pNext mechanism — port exactly reference lines 350–374 where `layerFunctions` map returns hooks only when enabled)*. Two core entries always public: `layer_vkGetInstanceProcAddr` itself + `vkCreateInstance`.
 
-- [ ] **Step 4: Hook table + export map.** Port the ~30-fn next-pointer table from `~/repos/lsfg-vk/src/layer.cpp:19-150` and export map from `layer.cpp:318-340`. In Rust, two structs in `src/hooks.rs`:
+- [ ] **Step 4: Hook table + export map.** Port the ~30-fn next-pointer table from `${VKG_REF}/src/layer.cpp:19-150` and export map from `layer.cpp:318-340`. In Rust, two structs in `src/hooks.rs`:
 
 ```rust
 #[derive(Clone, Copy)]
@@ -246,7 +246,7 @@ Tool reuses the reference's thirdparty DXVK-DXBC compiler + pe-parse (paths belo
 cmake_minimum_required(VERSION 3.10)
 project(vkfg_shadertool LANGUAGES CXX)
 add_compile_options(-fPIC -Wno-deprecated-declarations)
-set(REF $ENV{HOME}/repos/lsfg-vk)
+set(REF $ENV{HOME}/repos/the reference C++ checkout)
 add_subdirectory(${REF}/thirdparty/dxbc EXCLUDE_FROM_ALL)
 add_subdirectory(${REF}/thirdparty/pe-parse/pe-parser-library EXCLUDE_FROM_ALL)
 add_executable(tool main.cpp ${REF}/src/extract/trans.cpp)
@@ -257,7 +257,7 @@ target_include_directories(tool PRIVATE
 target_link_libraries(tool dxbc pe-parse)
 ```
 
-(trans.cpp include of `dxbc_modinfo.h` etc. — adjust include dirs until clean; add `#include <thirdparty/spirv.hpp>` header path `~/repos/lsfg-vk/thirdparty/spirv.hpp` if needed.)
+(trans.cpp include of `dxbc_modinfo.h` etc. — adjust include dirs until clean; add `#include <thirdparty/spirv.hpp>` header path `${VKG_REF}/thirdparty/spirv.hpp` if needed.)
 
 - [ ] **Step 2: main.cpp** — performance-mode name→resource-id map (from reference `src/extract/extract.cpp` `nameIdxTable`, `p_` entries only):
 
@@ -354,8 +354,7 @@ std::vector<uint8_t> translate(const std::vector<uint8_t>& bytecode) {
 
 int main(int argc, char** argv) {
     if (argc != 2) { std::fprintf(stderr, "usage: tool <outdir>\n"); return 1; }
-    const char* dllPath =
-        "/home/cecile/.local/share/Steam/steamapps/common/Lossless Scaling/Lossless.dll";
+    const char* dllPath = std::getenv("VKG_DLL");
     peparse::parsed_pe* dll = peparse::ParsePEFromFile(dllPath);
     if (!dll) { std::fprintf(stderr, "cannot read DLL\n"); return 1; }
     peparse::IterRsrc(dll, on_resource, nullptr);
@@ -390,7 +389,7 @@ int main(int argc, char** argv) {
 
 **Files:**
 - Create: `src/fgi/mod.rs`, `src/fgi/error.rs`, `src/fgi/core.rs`, `src/fgi/instance.rs`
-- Port sources: `~/repos/lsfg-vk/framegen/src/common/exception.cpp`, `core/{image,semaphore,fence,commandbuffer,commandpool,descriptorpool,descriptorset,buffer,sampler,shadermodule,pipeline}.cpp`
+- Port sources: `${VKG_REF}/framegen/src/common/exception.cpp`, `core/{image,semaphore,fence,commandbuffer,commandpool,descriptorpool,descriptorset,buffer,sampler,shadermodule,pipeline}.cpp`
 
 **Interfaces:**
 - Produces (all in `fgi`): `VulkanError { result: vk::Result, msg: String }` implementing `std::error::Error`; `Core::Image` (three constructors: owned internal, imported `fd`, and `new_view` sampled-info only variants; `get_extent/get_format/get_layout/set_layout/get_aspect/get_view/get_handle`); `Core::Semaphore` (timeline `new_t(initial)`, fd-import `from_fd(device, i32)`, plain `new`); `Core::Fence` (wait/reset); `Core::CommandBuffer` (begin/dispatch/end/submit with optional timeline wait/signal value vecs + fence, state machine Empty→Recording→Full→Submitted enforced with logic errors); `Core::CommandPool`; `Core::DescriptorPool`; `Core::DescriptorSet` + `DescriptorSetUpdateBuilder` `add(type, Image|Sampler|Buffer|nothing).build()` (explicit descriptor tests below); `Core::Buffer` (host-visible upload, size padded to struct); `Core::Sampler`; `Core::ShaderModule(code, descriptorTypes: &[(count, vk::DescriptorType)])`; `Core::Pipeline` (bind). All dispatch loaded via `instance.rs::loaded` fn pointers (no volk — resolve `vkGetDeviceProcAddr`/`vkGetInstanceProcAddr` chains at construction).
@@ -420,7 +419,7 @@ mirroring the shared_ptr + captured-deleter pattern. Callers hold `Clone` cheap 
 
 **Files:**
 - Create: `src/fgi/pool.rs`, `src/fgi/shaders_blob.rs`
-- Port sources: `~/repos/lsfg-vk/framegen/src/pool/{shaderpool,resourcepool}.cpp`
+- Port sources: `${VKG_REF}/framegen/src/pool/{shaderpool,resourcepool}.cpp`
 
 **Interfaces:**
 - Consumes: Task-4 core objects; `include_bytes!` blobs from `src/shaders/*.spv` declared in generated `src/shaders_blob.rs`.
@@ -472,7 +471,7 @@ pub fn blob(name: &str) -> Option<&'static [u8]> {
 ### Task 6: Engine shader passes
 
 **Files:**
-- Create: `src/fgi/pass.rs` (+ submodule per pass), from `~/repos/lsfg-vk/framegen/v3.1p_src/shaders/{mipmaps,alpha,beta,gamma,delta,generate}.cpp` (ctor: builds shader module + pipeline + descriptor sets; `Dispatch(buf, frame_idx[, pass])`: barrier build + pipeline bind + descs bind + dispatch)
+- Create: `src/fgi/pass.rs` (+ submodule per pass), from `${VKG_REF}/framegen/v3.1p_src/shaders/{mipmaps,alpha,beta,gamma,delta,generate}.cpp` (ctor: builds shader module + pipeline + descriptor sets; `Dispatch(buf, frame_idx[, pass])`: barrier build + pipeline bind + descs bind + dispatch)
 
 **Interfaces:**
 - Consumes: Task-4/5 objects.
@@ -488,7 +487,7 @@ pub fn blob(name: &str) -> Option<&'static [u8]> {
 
 **Files:**
 - Create: `src/fgi/context.rs`
-- Port source: `~/repos/lsfg-vk/framegen/v3.1p_src/{context,lsfg}.cpp`
+- Port source: `${VKG_REF}/framegen/v3.1p_src/{context.cpp, engine entry .cpp}`
 
 **Interfaces:**
 - Produces (crate-public `fgi` API; fds are raw `std::os::fd::RawFd`, ownership semantics mirror the C++ "import closes the fd" contract):
@@ -500,7 +499,7 @@ pub fn blob(name: &str) -> Option<&'static [u8]> {
 - `Context::new` ports v3.1p context.cpp ctor verbatim (import inImg_0/in_1 fd images, 8-slot `RenderData` arrays sized generationCount=1, chain-shader creation with the alpha/beta/gamma/delta descent shown in the reference).
 - `Context::present` ports the present fn with exact ordering: (3) previous-slot fence wait → (1) mipmaps/alpha/beta cmdBuffer1 with in-semaphore wait + `VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT` wait-stage + internal-signal → (2) per-pass cmdBuffers2 with internalSem wait, outSem (+ completionFence) signals — timeline value logic preserved (engine-side semaphores are timeline where pooled, fd-imported binary where crossing).
 
-- [ ] **Step 1:** Port `lsfg.cpp` state machine into `fgi` statics: `Mutex<Option<EngineState>>` with instance+device+`HashMap<i32, Context>`; `initialize` skips if present; `finalize` clears contexts, device wait idle, drops device+instance.
+- [ ] **Step 1:** Port the engine entry .cpp state machine into `fgi` statics: `Mutex<Option<EngineState>>` with instance+device+`HashMap<i32, Context>`; `initialize` skips if present; `finalize` clears contexts, device wait idle, drops device+instance.
 - [ ] **Step 2:** `cargo build && cargo clippy`. Port-committed smoke check: engine `initialize()` should fail cleanly (VulkanError) without a submission — log no state change on error.
 - [ ] **Step 3: Commit** — `git commit -m "fgi: context + public engine boundary"`
 
@@ -510,7 +509,7 @@ pub fn blob(name: &str) -> Option<&'static [u8]> {
 
 **Files:**
 - Create: `src/mini.rs`, `src/devctx.rs`, `src/swapctx.rs`
-- Port sources: `~/repos/lsfg-vk/src/mini/{image,semaphore,commandbuffer,commandpool}.cpp`, `src/utils/utils.cpp` (`copyImage` portion), `src/context.cpp`
+- Port sources: `${VKG_REF}/src/mini/{image,semaphore,commandbuffer,commandpool}.cpp`, `src/utils/utils.cpp` (`copyImage` portion), `src/context.cpp`
 
 **Interfaces:**
 - Consumes: `fgi` public API (Task 7), `hooks::NextDevice` table (Task 2/9), blobs/config.
@@ -551,7 +550,7 @@ pub fn blob(name: &str) -> Option<&'static [u8]> {
 
 **Files:**
 - Modify: `src/hooks.rs` (instance hook bodies), `src/lib.rs` (ctor)
-- Port sources: `~/repos/lsfg-vk/src/layer.cpp` instance part, `~/repos/lsfg-vk/src/main.cpp` ctor, `~/repos/lsfg-vk/src/context.cpp:20-90` (no-op config reread replaced by env re-check)
+- Port sources: `${VKG_REF}/src/layer.cpp` instance part, `${VKG_REF}/src/main.cpp` ctor, `${VKG_REF}/src/context.cpp:20-90` (no-op config reread replaced by env re-check)
 
 **Interfaces:**
 - Consumes: everything above.
