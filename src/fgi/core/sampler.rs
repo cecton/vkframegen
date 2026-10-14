@@ -42,6 +42,7 @@ impl Sampler {
             ..Default::default()
         };
         let mut sampler = vk::Sampler::null();
+        // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { create_sampler(dev, &create_info, std::ptr::null(), &mut sampler) };
         if res != vk::Result::SUCCESS || sampler.is_null() {
             return Err(VulkanError::new(res, "Unable to create sampler"));

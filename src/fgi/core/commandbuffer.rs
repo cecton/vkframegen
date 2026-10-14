@@ -45,6 +45,7 @@ impl CommandBuffer {
             ..Default::default()
         };
         let mut command_buffer = vk::CommandBuffer::null();
+        // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { allocate_command_buffers(dev, &alloc_info, &mut command_buffer) };
         if res != vk::Result::SUCCESS || command_buffer.is_null() {
             return Err(VulkanError::new(res, "Unable to allocate command buffer"));
@@ -59,6 +60,7 @@ impl CommandBuffer {
                 // vkFreeCommandBuffers always runs before vkDestroyCommandPool
                 // (the pool clone is dropped after this call returns).
                 let mut local = cb;
+                // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
                 unsafe { free_command_buffers(dev, pool_handle, 1, &mut local as *mut vk::CommandBuffer) };
             }),
         })
@@ -99,6 +101,7 @@ impl CommandBuffer {
             flags: vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT,
             ..Default::default()
         };
+        // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { begin_command_buffer(self.handle(), &begin_info) };
         if res != vk::Result::SUCCESS {
             return Err(VulkanError::new(res, "Unable to begin command buffer"));
@@ -115,6 +118,7 @@ impl CommandBuffer {
             ));
         }
         let cmd_dispatch = need(&self.posts, self.posts.cmd_dispatch, "vkCmdDispatch")?;
+        // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
         unsafe { cmd_dispatch(self.handle(), x, y, z) };
         Ok(())
     }
@@ -127,6 +131,7 @@ impl CommandBuffer {
             ));
         }
         let end_command_buffer = need(&self.posts, self.posts.end_command_buffer, "vkEndCommandBuffer")?;
+        // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { end_command_buffer(self.handle()) };
         if res != vk::Result::SUCCESS {
             return Err(VulkanError::new(res, "Unable to end command buffer"));
@@ -193,6 +198,7 @@ impl CommandBuffer {
         }
 
         let fence_handle = fence.map_or(vk::Fence::null(), |f| f.handle());
+        // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { queue_submit(queue, 1, &submit_info, fence_handle) };
         if res != vk::Result::SUCCESS {
             return Err(VulkanError::new(res, "Unable to submit command buffer"));

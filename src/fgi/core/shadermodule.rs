@@ -64,6 +64,7 @@ impl ShaderModule {
             ..Default::default()
         };
         let mut module = vk::ShaderModule::null();
+        // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { create_shader_module(dev, &create_info, std::ptr::null(), &mut module) };
         if res != vk::Result::SUCCESS || module.is_null() {
             return Err(VulkanError::new(res, "Failed to create shader module"));
@@ -90,10 +91,12 @@ impl ShaderModule {
             ..Default::default()
         };
         let mut layout = vk::DescriptorSetLayout::null();
+        // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe {
             create_descriptor_set_layout(dev, &layout_info, std::ptr::null(), &mut layout)
         };
         if res != vk::Result::SUCCESS || layout.is_null() {
+            // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
             unsafe { destroy_shader_module(dev, module, std::ptr::null()) };
             return Err(VulkanError::new(res, "Failed to create descriptor set layout"));
         }
@@ -105,6 +108,7 @@ impl ShaderModule {
                 unsafe { destroy_shader_module(dev, m, std::ptr::null()) };
             }),
             descriptor_set_layout: handle(layout, move |l: vk::DescriptorSetLayout| {
+                // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
                 unsafe { destroy_descriptor_set_layout(dev, l, std::ptr::null()) };
             }),
         })

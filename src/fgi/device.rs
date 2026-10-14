@@ -44,12 +44,14 @@ impl Device {
         };
 
         let mut device_count = 0u32;
+        // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { enumerate_physical_devices(vk_instance, &mut device_count, std::ptr::null_mut()) };
         if res != vk::Result::SUCCESS || device_count == 0 {
             return Err(VulkanError::new(res, "Failed to enumerate physical devices"));
         }
 
         let mut devices = vec![vk::PhysicalDevice::null(); device_count as usize];
+        // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { enumerate_physical_devices(vk_instance, &mut device_count, devices.as_mut_ptr()) };
         if res != vk::Result::SUCCESS {
             return Err(VulkanError::new(res, "Failed to get physical devices"));
@@ -73,6 +75,7 @@ impl Device {
         let mut physical_device: Option<vk::PhysicalDevice> = None;
         for dev in devices {
             let mut properties = vk::PhysicalDeviceProperties::default();
+            // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
             unsafe { get_physical_device_properties(dev, &mut properties) };
 
             let uuid = (u64::from(properties.vendor_id) << 32) | u64::from(properties.device_id);
@@ -89,8 +92,10 @@ impl Device {
         };
 
         let mut family_count = 0u32;
+        // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
         unsafe { get_physical_device_queue_family_properties(physical_device, &mut family_count, std::ptr::null_mut()) };
         let mut queue_families = vec![vk::QueueFamilyProperties::default(); family_count as usize];
+        // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
         unsafe { get_physical_device_queue_family_properties(physical_device, &mut family_count, queue_families.as_mut_ptr()) };
 
         let mut compute_family_idx: Option<u32> = None;
@@ -154,6 +159,7 @@ impl Device {
         };
 
         let mut device = vk::Device::null();
+        // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { create_device(physical_device, &create_info, std::ptr::null(), &mut device) };
         if res != vk::Result::SUCCESS || device.is_null() {
             return Err(VulkanError::new(res, "Failed to create logical device"));
@@ -169,6 +175,7 @@ impl Device {
             ));
         };
         let mut compute_queue = vk::Queue::null();
+        // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
         unsafe { get_device_queue(device, compute_family_idx, 0, &mut compute_queue) };
 
         let Some(destroy_device) = posts.destroy_device else {
@@ -185,6 +192,7 @@ impl Device {
                 // device is keyed by) is a direct field of this wrapper and
                 // was moved into the deleter's owner chain, so it outlives the
                 // device handle's last use.
+                // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
                 unsafe { destroy_device(dev, std::ptr::null()) };
             }),
             posts: Arc::new(posts),

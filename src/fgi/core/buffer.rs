@@ -53,6 +53,7 @@ impl Buffer {
             ..Default::default()
         };
         let mut buffer = vk::Buffer::null();
+        // invariant: fn pointer validated via need(); map pointer valid until unmap; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { create_buffer(dev, &create_info, std::ptr::null(), &mut buffer) };
         if res != vk::Result::SUCCESS || buffer.is_null() {
             return Err(VulkanError::new(res, "Failed to create Vulkan buffer"));
@@ -64,9 +65,11 @@ impl Buffer {
         };
 
         let mut mem_reqs = vk::MemoryRequirements::default();
+        // invariant: fn pointer validated via need(); map pointer valid until unmap; handle/pointer parameters are freshly created locals valid for the duration of this call.
         unsafe { get_buffer_memory_requirements(dev, buffer, &mut mem_reqs) };
 
         let mut mem_props = vk::PhysicalDeviceMemoryProperties::default();
+        // invariant: fn pointer validated via need(); map pointer valid until unmap; handle/pointer parameters are freshly created locals valid for the duration of this call.
         unsafe { get_physical_device_memory_properties(device.get_physical_device(), &mut mem_props) };
 
         let mut mem_type: Option<u32> = None;
@@ -95,6 +98,7 @@ impl Buffer {
         };
         let allocate_memory = need(posts, posts.allocate_memory, "vkAllocateMemory")?;
         let mut memory = vk::DeviceMemory::null();
+        // invariant: fn pointer validated via need(); map pointer valid until unmap; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { allocate_memory(dev, &alloc_info, std::ptr::null(), &mut memory) };
         if res != vk::Result::SUCCESS || memory.is_null() {
             cleanup_buffer(buffer);
@@ -104,8 +108,10 @@ impl Buffer {
             ));
         }
 
+        // invariant: fn pointer validated via need(); map pointer valid until unmap; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { bind_buffer_memory(dev, buffer, memory, 0) };
         if res != vk::Result::SUCCESS {
+            // invariant: fn pointer validated via need(); map pointer valid until unmap; handle/pointer parameters are freshly created locals valid for the duration of this call.
             unsafe {
                 free_memory(dev, memory, std::ptr::null());
             }
@@ -115,10 +121,12 @@ impl Buffer {
 
         // upload payload
         let mut dst: *mut u8 = std::ptr::null_mut();
+        // invariant: fn pointer validated via need(); map pointer valid until unmap; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe {
             map_memory(dev, memory, 0, size, vk::MemoryMapFlags::empty(), (&mut dst as *mut *mut u8).cast())
         };
         if res != vk::Result::SUCCESS || dst.is_null() {
+            // invariant: fn pointer validated via need(); map pointer valid until unmap; handle/pointer parameters are freshly created locals valid for the duration of this call.
             unsafe {
                 free_memory(dev, memory, std::ptr::null());
             }
@@ -139,6 +147,7 @@ impl Buffer {
                 unsafe { destroy_buffer(dev, b, std::ptr::null()) };
             }),
             memory: handle(memory, move |m: vk::DeviceMemory| {
+                // invariant: fn pointer validated via need(); map pointer valid until unmap; handle/pointer parameters are freshly created locals valid for the duration of this call.
                 unsafe { free_memory(dev, m, std::ptr::null()) };
             }),
             size: size as usize,

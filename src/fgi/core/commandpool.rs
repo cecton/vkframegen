@@ -28,6 +28,7 @@ impl CommandPool {
             ..Default::default()
         };
         let mut command_pool = vk::CommandPool::null();
+        // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { create_command_pool(dev, &create_info, std::ptr::null(), &mut command_pool) };
         if res != vk::Result::SUCCESS || command_pool.is_null() {
             return Err(VulkanError::new(res, "Unable to create command pool"));

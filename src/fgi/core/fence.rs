@@ -21,6 +21,7 @@ impl Fence {
 
         let create_info = vk::FenceCreateInfo::default();
         let mut fence = vk::Fence::null();
+        // invariant: fn pointer validated via need(); out-pointer local; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { create_fence(dev, &create_info, std::ptr::null(), &mut fence) };
         if res != vk::Result::SUCCESS || fence.is_null() {
             return Err(VulkanError::new(res, "Unable to create fence"));
@@ -43,6 +44,7 @@ impl Fence {
     pub fn reset(&self, device: &Device) -> Result<()> {
         let reset_fences = need(device.posts(), device.posts().reset_fences, "vkResetFences")?;
         let mut fence = self.handle();
+        // invariant: fn pointer validated via need(); out-pointer local; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { reset_fences(device.handle(), 1, &mut fence as *mut vk::Fence) };
         if res != vk::Result::SUCCESS {
             return Err(VulkanError::new(res, "Unable to reset fence"));
@@ -58,6 +60,7 @@ impl Fence {
             "vkWaitForFences",
         )?;
         let mut fence = self.handle();
+        // invariant: fn pointer validated via need(); out-pointer local; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe {
             wait_for_fences(device.handle(), 1, &mut fence as *mut vk::Fence, vk::TRUE, timeout)
         };

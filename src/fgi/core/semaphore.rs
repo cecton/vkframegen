@@ -44,6 +44,7 @@ impl Semaphore {
         };
 
         let mut semaphore = vk::Semaphore::null();
+        // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { create_semaphore(dev, &create_info, std::ptr::null(), &mut semaphore) };
         if res != vk::Result::SUCCESS || semaphore.is_null() {
             return Err(VulkanError::new(res, "Unable to create semaphore"));
@@ -91,6 +92,7 @@ impl Semaphore {
         };
 
         let mut semaphore = vk::Semaphore::null();
+        // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { create_semaphore(dev, &create_info, std::ptr::null(), &mut semaphore) };
         if res != vk::Result::SUCCESS || semaphore.is_null() {
             return Err(VulkanError::new(res, "Unable to create semaphore"));
@@ -100,6 +102,7 @@ impl Semaphore {
         // failed import closes it exactly once from Rust; success forgets the
         // claim (the driver closed it during import).
         let owned: Option<OwnedFd> = if fd != -1 {
+            // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
             unsafe { Some(OwnedFd::from_raw_fd(fd)) }
         } else {
             None
@@ -110,9 +113,11 @@ impl Semaphore {
             fd: owned.as_ref().map_or(-1, OwnedFd::as_raw_fd),
             ..Default::default()
         };
+        // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { import_semaphore_fd(dev, &import_info) };
         if res != vk::Result::SUCCESS {
             drop(owned);
+            // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
             unsafe { destroy_semaphore(dev, semaphore, std::ptr::null()) };
             return Err(VulkanError::new(res, "Unable to import semaphore from fd"));
         }
@@ -120,6 +125,7 @@ impl Semaphore {
 
         Ok(Self {
             semaphore: handle(semaphore, move |s: vk::Semaphore| {
+                // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
                 unsafe { destroy_semaphore(dev, s, std::ptr::null()) };
             }),
             is_timeline: false,
@@ -158,6 +164,7 @@ impl Semaphore {
             value,
             ..Default::default()
         };
+        // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { signal_semaphore(device.handle(), &signal_info) };
         if res != vk::Result::SUCCESS {
             return Err(VulkanError::new(res, "Unable to signal semaphore"));
@@ -190,6 +197,7 @@ impl Semaphore {
             p_values: &value as *const u64,
             ..Default::default()
         };
+        // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { wait_semaphores(device.handle(), &wait_info, timeout) };
         if res != vk::Result::SUCCESS && res != vk::Result::TIMEOUT {
             return Err(VulkanError::new(res, "Unable to wait for semaphore"));

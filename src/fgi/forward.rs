@@ -4,6 +4,7 @@ use ash::vk;
 
 pub type RawFn = unsafe extern "system" fn();
 
+
 /// All Vulkan entry points used by the fgi engine, resolved at construction:
 /// instance-level ones via `vkGetInstanceProcAddr` on our own instance and
 /// device-level ones via `vkGetDeviceProcAddr` on the created device. This is
@@ -129,6 +130,10 @@ impl Posts {
     /// Load the instance-level subset against `instance`.
     #[allow(clippy::field_reassign_with_default)]
     pub fn load_instance_level(gipa: vk::PFN_vkGetInstanceProcAddr, instance: vk::Instance) -> Self {
+        // invariant: each slot's raw proc address comes from
+        // vkGetInstanceProcAddr against our own instance (core commands are
+        // always loader-visible); a null address resolves to a `None` slot
+        // that `need()` turns into a loud error at use time.
         let mut f = Self::default();
         f.enumerate_physical_devices =
             proc_of(unsafe { gipa(instance, c"vkEnumeratePhysicalDevices".as_ptr()) });
@@ -148,6 +153,10 @@ impl Posts {
     /// Load the device-level subset against `device`.
     #[allow(clippy::field_reassign_with_default)]
     pub fn load_device_level(gdpa: vk::PFN_vkGetDeviceProcAddr, device: vk::Device) -> Self {
+        // invariant: each slot's raw proc address comes from
+        // vkGetDeviceProcAddr against the freshly created device; a null
+        // address resolves to a `None` slot that `need()` turns into a loud
+        // error at use time.
         let mut f = Self::default();
         f.create_image = proc_of(unsafe { gdpa(device, c"vkCreateImage".as_ptr()) });
         f.destroy_image = proc_of(unsafe { gdpa(device, c"vkDestroyImage".as_ptr()) });

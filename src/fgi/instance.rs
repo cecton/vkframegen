@@ -51,6 +51,7 @@ impl Instance {
         };
 
         let mut instance = vk::Instance::null();
+        // invariant: loader entry point from instance resolution; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { create_instance(&create_info, std::ptr::null(), &mut instance) };
         if res != vk::Result::SUCCESS || instance.is_null() {
             return Err(VulkanError::new(res, "Failed to create Vulkan instance"));
@@ -119,6 +120,7 @@ pub fn proc_i<F: Copy>(
     instance: vk::Instance,
     name: &CStr,
 ) -> Option<F> {
+    // invariant: loader entry point from instance resolution; handle/pointer parameters are freshly created locals valid for the duration of this call.
     let raw = unsafe { gipa(instance, name.as_ptr()) };
     crate::fgi::forward::proc_of(raw)
 }

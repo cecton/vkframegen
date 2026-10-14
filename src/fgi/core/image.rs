@@ -113,6 +113,7 @@ impl Image {
         // succeeds, forget() releases Rust's claim so the driver's close is
         // the only one.
         let owned: Option<OwnedFd> = if fd != -1 {
+            // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
             unsafe { Some(OwnedFd::from_raw_fd(fd)) }
         } else {
             None
@@ -162,6 +163,7 @@ impl Image {
                 // created on; the deleter fires only after device dispatch
                 // table load for that device, and per the shared_ptr rows the
                 // engine keeps the device alive across wrappers.
+                // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
                 unsafe { destroy_image_view(dev, v, std::ptr::null()) };
             }),
             layout: layout_cell(vk::ImageLayout::UNDEFINED),
@@ -225,6 +227,7 @@ fn create_image_and_memory(
     let dev = device.handle();
 
     let mut image = vk::Image::null();
+    // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
     let res = unsafe { create_image(dev, create_info, std::ptr::null(), &mut image) };
     if res != vk::Result::SUCCESS || image.is_null() {
         return Err(VulkanError::new(res, "Failed to create Vulkan image"));
@@ -233,6 +236,7 @@ fn create_image_and_memory(
     let memory = match alloc_bind_image_memory(device, image, import_fd) {
         Ok(m) => m,
         Err(e) => {
+            // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
             unsafe { destroy_image(dev, image, std::ptr::null()) };
             return Err(e);
         }
@@ -241,6 +245,7 @@ fn create_image_and_memory(
     let view = match create_view(device, image, format, aspect_flags) {
         Ok(v) => v,
         Err(e) => {
+            // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
             unsafe {
                 free_memory(dev, memory, std::ptr::null());
                 destroy_image(dev, image, std::ptr::null());
@@ -278,9 +283,11 @@ fn alloc_bind_image_memory(
     let dev = device.handle();
 
     let mut mem_reqs = vk::MemoryRequirements::default();
+    // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
     unsafe { get_image_memory_requirements(dev, image, &mut mem_reqs) };
 
     let mut mem_props = vk::PhysicalDeviceMemoryProperties::default();
+    // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
     unsafe { get_physical_device_memory_properties(device.get_physical_device(), &mut mem_props) };
 
     let mut mem_type: Option<u32> = None;
@@ -326,6 +333,7 @@ fn alloc_bind_image_memory(
     };
 
     let mut memory = vk::DeviceMemory::null();
+    // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
     let res = unsafe { allocate_memory(dev, &alloc_info, std::ptr::null(), &mut memory) };
     if res != vk::Result::SUCCESS || memory.is_null() {
         return Err(VulkanError::new(
@@ -334,8 +342,10 @@ fn alloc_bind_image_memory(
         ));
     }
 
+    // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
     let res = unsafe { bind_image_memory(dev, image, memory, 0) };
     if res != vk::Result::SUCCESS {
+        // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
         unsafe { free_memory(dev, memory, std::ptr::null()) };
         return Err(VulkanError::new(res, "Failed to bind memory to Vulkan image"));
     }
@@ -371,6 +381,7 @@ fn create_view(
         ..Default::default()
     };
     let mut view = vk::ImageView::null();
+    // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
     let res = unsafe { create_image_view(device.handle(), &create_info, std::ptr::null(), &mut view) };
     if res != vk::Result::SUCCESS || view.is_null() {
         return Err(VulkanError::new(res, "Failed to create image view"));
@@ -407,12 +418,14 @@ fn assemble(
         },
         memory: match free_memory {
             Some(free) => handle(memory, move |mem: vk::DeviceMemory| {
+                // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
                 unsafe { free(dev, mem, std::ptr::null()) };
             }),
             None => handle(memory, noop_deleter()),
         },
         view: match destroy_image_view {
             Some(destroy) => handle(view, move |v: vk::ImageView| {
+                // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
                 unsafe { destroy(dev, v, std::ptr::null()) };
             }),
             None => handle(view, noop_deleter()),

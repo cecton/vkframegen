@@ -45,6 +45,7 @@ impl Pipeline {
             ..Default::default()
         };
         let mut layout = vk::PipelineLayout::null();
+        // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe {
             create_pipeline_layout(dev, &layout_info, std::ptr::null(), &mut layout)
         };
@@ -77,6 +78,7 @@ impl Pipeline {
             )
         };
         if res != vk::Result::SUCCESS || pipeline.is_null() {
+            // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
             unsafe { destroy_pipeline_layout(dev, layout, std::ptr::null()) };
             return Err(VulkanError::new(res, "Failed to create compute pipeline"));
         }
@@ -88,6 +90,7 @@ impl Pipeline {
                 unsafe { destroy_pipeline_layout(dev, l, std::ptr::null()) };
             }),
             pipeline: handle(pipeline, move |p: vk::Pipeline| {
+                // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
                 unsafe { destroy_pipeline(dev, p, std::ptr::null()) };
             }),
         })
