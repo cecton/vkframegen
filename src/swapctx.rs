@@ -12,7 +12,7 @@ use crate::fgi::VulkanError;
 use crate::hooks::{DevCtx, env_disabled, rate_limit};
 use crate::layer;
 use crate::mini;
-use crate::{log_debug, log_error, log_info, log_trace};
+use crate::{log_debug, log_error, log_info, log_trace, log_warn};
 
 pub const SLOT_COUNT: usize = 8;
 
@@ -82,6 +82,34 @@ pub fn unwrap_sema(
 type OptSem = Option<mini::Semaphore>;
 type OptBuf = Option<mini::CommandBuffer>;
 
+/// Block until all queued device work completes (`vkDeviceWaitIdle` through
+/// the owning device's captured chain table). Teardown paths must call this
+/// before dropping SwapState resources: the Arc drop frees the mini command
+/// buffers/semaphores/pool, and freeing an in-flight command buffer is the
+/// real-device teardown crash this guards against.
+/// A missing fn pointer makes the wait impossible; log rate-limited and
+/// continue (never crash the host on a teardown safety net).
+pub fn wait_device_idle(dev: &DevCtx) -> Result<()> {
+    let Some(wait_idle) = dev.next.device_wait_idle else {
+        if rate_limit("swapctx.no_wait_idle_fn", 5) {
+            log_warn!(
+                "swapctx: no chain vkDeviceWaitIdle for device {:#x}; skipping idle wait",
+                dev.device.as_raw()
+            );
+        }
+        return Ok(());
+    };
+    log_debug!(
+        "swapctx: vkDeviceWaitIdle device {:#x} (teardown safety)",
+        dev.device.as_raw()
+    );
+    let res = unsafe { wait_idle(dev.device) };
+    if res != vk::Result::SUCCESS {
+        return Err(VulkanError::new(res, "swapctx: vkDeviceWaitIdle failed"));
+    }
+    Ok(())
+}
+
 pub struct PassInfo {
     pub pre_copy_buf: OptBuf,
     pub pre_copy_semaphores: [OptSem; 2],
@@ -126,9 +154,13 @@ pub struct SwapState {
     frame_1: mini::Image,
     out_n: Vec<mini::Image>,
     ctx_id: i32,
-    cmd_pool: mini::CommandPool,
     frame_idx: AtomicU64,
     pass_infos: [PassInfo; SLOT_COUNT],
+    // declared AFTER pass_infos on purpose: Rust drops fields in declaration
+    // order, and the PassInfo command buffers must be freed while the pool is
+    // still alive (C++ reference gets this for free from reverse-declaration
+    // destruction); freeing from a destroyed pool is the RADV teardown crash.
+    cmd_pool: mini::CommandPool,
 }
 
 impl SwapState {
@@ -261,15 +293,20 @@ impl SwapState {
             frame_1,
             out_n,
             ctx_id,
-            cmd_pool,
             frame_idx: AtomicU64::new(0),
             pass_infos,
+            cmd_pool,
         })))
     }
 
     #[inline]
     pub fn ctx_id(&self) -> i32 {
         self.ctx_id
+    }
+
+    #[inline]
+    pub fn dev_ctx(&self) -> DevCtx {
+        self.dev
     }
 
     #[inline]

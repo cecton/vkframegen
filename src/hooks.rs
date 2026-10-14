@@ -241,6 +241,8 @@ pub struct NextDevice {
             *mut u32,
         ) -> vk::Result,
     >,
+    pub device_wait_idle:
+        Option<unsafe extern "system" fn(vk::Device) -> vk::Result>,
     pub destroy_device:
         Option<unsafe extern "system" fn(vk::Device, *const AllocationCallbacks<'_>)>,
     pub set_device_loader_data:
@@ -276,6 +278,7 @@ impl NextDevice {
             cmd_pipeline_barrier: None,
             cmd_blit_image: None,
             acquire_next_image: None,
+            device_wait_idle: None,
             destroy_device: None,
             set_device_loader_data: None,
         }
@@ -334,6 +337,7 @@ impl std::fmt::Debug for NextDevice {
             ("cmd_pipeline_barrier", self.cmd_pipeline_barrier.is_some()),
             ("cmd_blit_image", self.cmd_blit_image.is_some()),
             ("acquire_next_image", self.acquire_next_image.is_some()),
+            ("device_wait_idle", self.device_wait_idle.is_some()),
             (
                 "set_device_loader_data",
                 self.set_device_loader_data.is_some(),
@@ -442,6 +446,7 @@ impl NextDevice {
         f! { cmd_pipeline_barrier, "vkCmdPipelineBarrier" }
         f! { cmd_blit_image, "vkCmdBlitImage" }
         f! { acquire_next_image, "vkAcquireNextImageKHR" }
+        f! { device_wait_idle, "vkDeviceWaitIdle" }
         // SetDeviceLoaderData is captured from the pNext VK_LOADER_DATA_CALLBACK
         // node (see capture_device_link); seeds via device_map above. Never
         // overwrite an existing capture — GPA lookup for this name returns NULL.
@@ -542,6 +547,21 @@ fn retire_swapstates(raw: isize) {
     let Some(states) = remove_swap_states(raw) else {
         return;
     };
+    // Wait for device idle BEFORE the engine-context delete and the Arc drops
+    // (the SwapState teardown frees mini command buffers/semaphores/pool that
+    // the last present may still have queued on this device). One wait for
+    // the whole entry, keyed on the owning device.
+    if let Some(ctx) = &states.ctx {
+        let dev = ctx.lock().unwrap_or_else(|p| p.into_inner()).dev_ctx();
+        if let Err(e) = crate::swapctx::wait_device_idle(&dev)
+            && rate_limit("hooks.teardown_wait_idle", 10)
+        {
+            log_warn!(
+                "swapchain {:#x}: teardown device-idle wait failed: {e}",
+                raw as usize
+            );
+        }
+    }
     if let Some(ctx) = states.ctx {
         let ctx_id = {
             let guard = ctx.lock().unwrap_or_else(|p| p.into_inner());
@@ -1619,6 +1639,14 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
                 );
             }
             if degraded {
+                let dev = ctx.lock().unwrap_or_else(|p| p.into_inner()).dev_ctx();
+                if let Err(e) = crate::swapctx::wait_device_idle(&dev)
+                    && rate_limit("hooks.degrade_wait_idle", 10)
+                {
+                    log_warn!(
+                        "vkQueuePresentKHR: degrade device-idle wait failed: {e}"
+                    );
+                }
                 let ctx_id = ctx.lock().unwrap_or_else(|p| p.into_inner()).ctx_id();
                 if let Err(del) = crate::fgi::delete_context(ctx_id) {
                     if rate_limit("hooks.delete_ctx", 10) {
@@ -1704,6 +1732,28 @@ pub unsafe fn hook_vkDestroySwapchainKHR_body(
     swapchain: vk::SwapchainKHR,
     p_allocator: *const AllocationCallbacks<'_>,
 ) {
+    // Wait for device idle BEFORE the eviction + chain destroy: our mini
+    // command buffers/semaphores may still be queued on this device when the
+    // last present's engine work is in flight.
+    if swapchain.as_raw() != 0 {
+        let dev = dev_ctx_map()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(device.as_raw() as isize))
+            .copied();
+        let wait_err = dev
+            .map(|d| crate::swapctx::wait_device_idle(&d))
+            .unwrap_or(Ok(()));
+        if let Err(e) = wait_err && rate_limit("hooks.destroy_wait_idle", 10) {
+            log_warn!("vkDestroySwapchainKHR: pre-destroy device idle wait failed: {e}");
+        }
+        if dev.is_none() && rate_limit("hooks.destroy_no_wait_idle", 10) {
+            log_warn!(
+                "vkDestroySwapchainKHR: no DevCtx for device {:#x}; skipping pre-destroy idle wait",
+                device.as_raw()
+            );
+        }
+    }
     // Evict registry + engine context BEFORE the chain destroy (use-after-free
     // prevention order, reference myvkDestroySwapchainKHR).
     if swapchain.as_raw() != 0 {
