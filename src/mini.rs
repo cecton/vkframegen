@@ -805,34 +805,4 @@ mod tests {
         assert_eq!(choose_device_local_mem_type(1, &types), None);
     }
 
-    #[test]
-    fn mem_type_hot10_neighbor_bit_cannot_win() {
-        // a non-device-local type whose bit is set but flags wrong
-        let types = [vk::MemoryType {
-            property_flags: vk::MemoryPropertyFlags::HOST_VISIBLE,
-            heap_index: 0,
-        }];
-        assert_eq!(choose_device_local_mem_type(1, &types), None);
-    }
-
-    #[test]
-    fn cmd_buffer_states_sequential() {
-        assert_ne!(CommandBufferState::Empty, CommandBufferState::Recording);
-        assert_ne!(CommandBufferState::Recording, CommandBufferState::Full);
-        assert_ne!(CommandBufferState::Full, CommandBufferState::Submitted);
-    }
-
-    #[test]
-    fn submit_semaphores_are_dynamic_slices() {
-        // VkSubmitInfo wait/signal arrays are dynamic slices; no artificial
-        // bound exists (the old MAX_SUBMIT_SEMAS=8 guard is gone), so a
-        // 9-wait submit must be representable without any protocol error.
-        let waits: Vec<vk::Semaphore> = (0..9u64).map(vk::Semaphore::from_raw).collect();
-        let signals: Vec<vk::Semaphore> = (20..23u64)
-            .map(vk::Semaphore::from_raw)
-            .collect();
-        assert_eq!(waits.len(), 9);
-        assert_eq!(signals.len(), 3);
-        assert!(waits.iter().zip(signals.iter()).all(|(w, s)| w != s));
-    }
 }

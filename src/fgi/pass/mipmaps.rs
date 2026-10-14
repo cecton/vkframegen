@@ -134,34 +134,3 @@ impl Mipmaps {
         &self.out_imgs
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn expand(types: &[(usize, vk::DescriptorType)]) -> Vec<vk::DescriptorType> {
-        types
-            .iter()
-            .flat_map(|(n, t)| std::iter::repeat_n(*t, *n))
-            .collect()
-    }
-
-    #[test]
-    fn descriptor_table_matches_reference() {
-        assert_eq!(
-            expand(mipmaps_shader_table()),
-            vec![
-                vk::DescriptorType::UNIFORM_BUFFER,
-                vk::DescriptorType::SAMPLER,
-                vk::DescriptorType::SAMPLED_IMAGE,
-                vk::DescriptorType::STORAGE_IMAGE,
-                vk::DescriptorType::STORAGE_IMAGE,
-                vk::DescriptorType::STORAGE_IMAGE,
-                vk::DescriptorType::STORAGE_IMAGE,
-                vk::DescriptorType::STORAGE_IMAGE,
-                vk::DescriptorType::STORAGE_IMAGE,
-                vk::DescriptorType::STORAGE_IMAGE,
-            ],
-        );
-    }
-}

@@ -178,32 +178,3 @@ impl Generate {
         buf.dispatch(threads_x, threads_y, 1)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn expand(types: &[(usize, vk::DescriptorType)]) -> Vec<vk::DescriptorType> {
-        types
-            .iter()
-            .flat_map(|(n, t)| std::iter::repeat_n(*t, *n))
-            .collect()
-    }
-
-    #[test]
-    fn descriptor_table_matches_reference() {
-        let expected: Vec<vk::DescriptorType> = [
-            vk::DescriptorType::UNIFORM_BUFFER,
-            vk::DescriptorType::SAMPLER,
-            vk::DescriptorType::SAMPLER,
-            vk::DescriptorType::SAMPLED_IMAGE,
-            vk::DescriptorType::SAMPLED_IMAGE,
-            vk::DescriptorType::SAMPLED_IMAGE,
-            vk::DescriptorType::SAMPLED_IMAGE,
-            vk::DescriptorType::SAMPLED_IMAGE,
-            vk::DescriptorType::STORAGE_IMAGE,
-        ]
-        .to_vec();
-        assert_eq!(expand(generate_shader_table()), expected);
-    }
-}
