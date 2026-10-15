@@ -1,5 +1,5 @@
 use std::ffi::c_void;
-use std::os::fd::RawFd;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -202,53 +202,36 @@ impl SwapState {
             e
         };
 
-        // prepare textures for the framegen engine (export fds cross into the engine)
-        let mut fds: [RawFd; 2] = [-1, -1];
-        let frame_0 = unsafe {
-            mini::Image::export_new(
-                next,
-                device,
-                &dev.pd_mem_props,
-                extent,
-                format,
-                vk::ImageUsageFlags::TRANSFER_DST,
-                vk::ImageAspectFlags::COLOR,
-                &mut fds[0],
-            )
-        }
-        .map_err(fail)?;
-        let frame_1 = unsafe {
-            mini::Image::export_new(
-                next,
-                device,
-                &dev.pd_mem_props,
-                extent,
-                format,
-                vk::ImageUsageFlags::TRANSFER_DST,
-                vk::ImageAspectFlags::COLOR,
-                &mut fds[1],
-            )
-        }
-        .map_err(fail)?;
+        // prepare textures for the framegen engine (export fds cross into the
+        // engine). Each fd is owned the moment it is exported, so any early
+        // return below closes it; create_context takes them over.
+        let export = |usage: vk::ImageUsageFlags| -> Result<(mini::Image, OwnedFd)> {
+            let mut fd: RawFd = -1;
+            let image = unsafe {
+                mini::Image::export_new(
+                    next,
+                    device,
+                    &dev.pd_mem_props,
+                    extent,
+                    format,
+                    usage,
+                    vk::ImageAspectFlags::COLOR,
+                    &mut fd,
+                )
+            }
+            .map_err(fail)?;
+            // invariant: a successful export hands back a fresh fd we own
+            Ok((image, unsafe { OwnedFd::from_raw_fd(fd) }))
+        };
+        let (frame_0, fd_0) = export(vk::ImageUsageFlags::TRANSFER_DST)?;
+        let (frame_1, fd_1) = export(vk::ImageUsageFlags::TRANSFER_DST)?;
 
-        let mut out_fds: Vec<RawFd> = vec![-1; X2_OUTS];
+        let mut out_fds: Vec<OwnedFd> = Vec::with_capacity(X2_OUTS);
         let mut out_n = Vec::with_capacity(X2_OUTS);
-        for fd in out_fds.iter_mut() {
-            out_n.push(
-                unsafe {
-                    mini::Image::export_new(
-                        next,
-                        device,
-                        &dev.pd_mem_props,
-                        extent,
-                        format,
-                        vk::ImageUsageFlags::TRANSFER_SRC,
-                        vk::ImageAspectFlags::COLOR,
-                        fd,
-                    )
-                }
-                .map_err(fail)?,
-            );
+        for _ in 0..X2_OUTS {
+            let (image, fd) = export(vk::ImageUsageFlags::TRANSFER_SRC)?;
+            out_n.push(image);
+            out_fds.push(fd);
         }
 
         // initialize the engine under the re-entrancy guard
@@ -271,7 +254,7 @@ impl SwapState {
             crate::config::disable_force_2x("engine initialize failed");
             fail(e)
         })?;
-        let ctx_id = engine::create_context(fds[0], fds[1], &out_fds, extent, format)
+        let ctx_id = engine::create_context(Some(fd_0), Some(fd_1), out_fds, extent, format)
             .map_err(|e| {
                 crate::config::disable_force_2x("engine context creation failed");
                 fail(e)
@@ -636,6 +619,9 @@ mod tests {
             static EXPORTED: RefCell<usize> = const { RefCell::new(0) };
             /// fail the n-th vkGetSemaphoreFdKHR call (1-based; 0 = never)
             static FAIL_FD_AT: RefCell<usize> = const { RefCell::new(0) };
+            static MEM_EXPORTED: RefCell<usize> = const { RefCell::new(0) };
+            /// fail the n-th vkGetMemoryFdKHR call (1-based; 0 = never)
+            static FAIL_MEM_FD_AT: RefCell<usize> = const { RefCell::new(0) };
         }
 
         fn record(ev: Ev) {
@@ -681,8 +667,16 @@ mod tests {
                 .filter(|t| t.starts_with(&dir))
                 .count()
         }
-        fn devnull() -> i32 {
-            std::fs::File::open("/dev/null").unwrap().into_raw_fd()
+        /// Image fds are marked too, on their own counter so semaphore
+        /// failure injection keeps counting semaphore exports only.
+        fn marked_mem_fd() -> i32 {
+            let dir = marker_dir();
+            std::fs::create_dir_all(&dir).unwrap();
+            let n = MEM_EXPORTED.with(|e| {
+                *e.borrow_mut() += 1;
+                *e.borrow()
+            });
+            std::fs::File::create(dir.join(format!("mem{n}"))).unwrap().into_raw_fd()
         }
 
         unsafe extern "system" fn create_semaphore(_: vk::Device, _: *const vk::SemaphoreCreateInfo<'_>, _: *const vk::AllocationCallbacks<'_>, out: *mut vk::Semaphore) -> vk::Result {
@@ -763,7 +757,11 @@ mod tests {
         }
         unsafe extern "system" fn free_memory(_: vk::Device, _: vk::DeviceMemory, _: *const vk::AllocationCallbacks<'_>) {}
         unsafe extern "system" fn get_memory_fd(_: vk::Device, _: *const vk::MemoryGetFdInfoKHR<'_>, fd: *mut i32) -> vk::Result {
-            unsafe { *fd = devnull() };
+            let call = MEM_EXPORTED.with(|e| *e.borrow()) + 1;
+            if FAIL_MEM_FD_AT.with(|f| *f.borrow()) == call {
+                return vk::Result::ERROR_OUT_OF_HOST_MEMORY;
+            }
+            unsafe { *fd = marked_mem_fd() };
             vk::Result::SUCCESS
         }
 
@@ -911,6 +909,33 @@ mod tests {
             assert_eq!(EXPORTED.with(|e| *e.borrow()), 1, "one semaphore fd was exported");
             assert_eq!(open_marked(), 0, "exported semaphore fd still open after error");
             assert_eq!(st.frame_idx(), 0);
+        }
+
+        fn new_state() -> Result<Arc<Mutex<SwapState>>> {
+            let images = (0..u64::from(SWAP_IMAGES)).map(|i| vk::Image::from_raw(0x9000 + i)).collect();
+            unsafe { SwapState::new(stub_dev(), vk::SwapchainKHR::from_raw(4), vk::Extent2D { width: 8, height: 8 }, images) }
+        }
+
+        /// A failed feed-image export must close the image fds already
+        /// exported for this swapchain.
+        #[test]
+        fn new_export_failure_closes_earlier_image_fds() {
+            FAIL_MEM_FD_AT.with(|f| *f.borrow_mut() = 2); // frame_0 ok, frame_1 fails
+            let Err(e) = new_state() else { panic!("SwapState::new should have failed") };
+            assert!(e.msg.starts_with("Failed to obtain sharing fd"), "{e}");
+            assert_eq!(MEM_EXPORTED.with(|e| *e.borrow()), 1, "one image fd was exported");
+            assert_eq!(open_marked(), 0, "exported image fd still open after error");
+        }
+
+        /// A failure after every export but before the engine import (here:
+        /// no captured vkGetPhysicalDeviceProperties for the device uuid in
+        /// unit tests) must close all of them.
+        #[test]
+        fn new_failure_before_engine_import_closes_all_image_fds() {
+            let Err(e) = new_state() else { panic!("SwapState::new should have failed") };
+            assert!(e.msg.contains("vkGetPhysicalDeviceProperties"), "{e}");
+            assert_eq!(MEM_EXPORTED.with(|e| *e.borrow()), 2 + X2_OUTS, "every image fd was exported");
+            assert_eq!(open_marked(), 0, "exported image fd still open after error");
         }
     }
 

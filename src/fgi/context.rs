@@ -84,9 +84,9 @@ impl Context {
     /// the exact C++ creation order.
     pub(crate) fn new(
         ctx: &EngineCtx<'_>,
-        in0: RawFd,
-        in1: RawFd,
-        out_n: &[RawFd],
+        in0: Option<OwnedFd>,
+        in1: Option<OwnedFd>,
+        out_n: Vec<OwnedFd>,
         extent: vk::Extent2D,
         format: vk::Format,
     ) -> Result<Self> {
@@ -98,8 +98,9 @@ impl Context {
             out_n.len()
         );
 
-        // import input images (fd contract: a -1 sentinel selects a plain
-        // allocation exactly like the C++ ctor delegating to Core::Image)
+        // import input images (fd contract: `None` selects a plain
+        // allocation exactly like the C++ ctor delegating to Core::Image;
+        // any fd not yet imported when an error returns is closed on drop)
         let in_img_0 = Image::from_fd(
             &ctx.device,
             extent,
@@ -477,10 +478,13 @@ pub unsafe fn initialize(
 
 /// Create a fresh context (v3.1p `createContext`): imports the input fds,
 /// builds the shader chain, and registers the context under a generated id.
+/// Takes ownership of every fd: imported ones pass to the driver, the rest
+/// are closed on any error. `None` / no outputs selects plain allocations
+/// (headless engine use, the C++ `-1` sentinel).
 pub fn create_context(
-    in0: RawFd,
-    in1: RawFd,
-    out: &[RawFd],
+    in0: Option<OwnedFd>,
+    in1: Option<OwnedFd>,
+    out: Vec<OwnedFd>,
     extent: vk::Extent2D,
     format: vk::Format,
 ) -> Result<i32> {

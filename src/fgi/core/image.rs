@@ -1,5 +1,5 @@
 use std::ffi::c_void;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -80,7 +80,7 @@ impl Image {
     /// right after `vkAllocateMemory` succeeds — so no later step (bind,
     /// view, error propagation) can ever close it a second time. A failed
     /// import leaves the fd unconsumed, so we close it ourselves on the
-    /// error path. `fd == -1` selects plain allocation like the C++
+    /// error path. `None` selects plain allocation like the C++
     /// `fd == -1 ? nullptr : &importInfo` pNext switch (no import pNext
     /// chained at all).
     pub fn from_fd(
@@ -89,7 +89,7 @@ impl Image {
         format: vk::Format,
         usage: vk::ImageUsageFlags,
         aspect_flags: vk::ImageAspectFlags,
-        fd: RawFd,
+        fd: Option<OwnedFd>,
     ) -> Result<Self> {
         let external_info = vk::ExternalMemoryImageCreateInfo {
             handle_types: vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD,
@@ -112,24 +112,17 @@ impl Image {
             ..Default::default()
         };
 
-        // invariant: exactly-one-close contract — `owned` is handed by value
+        // invariant: exactly-one-close contract — `fd` is handed by value
         // to the alloc/bind chain, which closes it while the import has not
         // yet succeeded (import never attempted or `vkAllocateMemory`
         // failed) and forgets it the instant the fd import succeeds, since
         // the driver then owns (and will close) the descriptor itself.
-        let owned: Option<OwnedFd> = if fd != -1 {
-            // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
-            unsafe { Some(OwnedFd::from_raw_fd(fd)) }
-        } else {
-            None
-        };
-
         let (image, memory, view) = create_image_and_memory(
             device,
             &create_info,
             format,
             aspect_flags,
-            owned,
+            fd,
         )?;
 
         Ok(assemble(device, image, memory, view, extent, format, aspect_flags))

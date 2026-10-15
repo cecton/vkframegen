@@ -51,7 +51,7 @@ fn engine(c: &mut Criterion) {
         // present thread pays for recording + submitting the engine work.
         let mut group = c.benchmark_group(format!("engine/cpu_record_submit/flow{flow_scale}"));
         for (name, w, h) in RESOLUTIONS {
-            let id = fgi::create_context(-1, -1, &[], extent(w, h), FORMAT).expect("context");
+            let id = fgi::create_context(None, None, Vec::new(), extent(w, h), FORMAT).expect("context");
             group.bench_function(BenchmarkId::from_parameter(name), |b| {
                 b.iter_custom(|iters| {
                     let mut total = Duration::ZERO;
@@ -73,7 +73,7 @@ fn engine(c: &mut Criterion) {
         let mut group = c.benchmark_group(format!("engine/gpu_frame/flow{flow_scale}"));
         group.sample_size(30);
         for (name, w, h) in RESOLUTIONS {
-            let id = fgi::create_context(-1, -1, &[], extent(w, h), FORMAT).expect("context");
+            let id = fgi::create_context(None, None, Vec::new(), extent(w, h), FORMAT).expect("context");
             group.bench_function(BenchmarkId::from_parameter(name), |b| {
                 b.iter_custom(|iters| {
                     fgi::wait_idle().expect("wait_idle");
@@ -100,7 +100,7 @@ fn engine(c: &mut Criterion) {
     for (name, w, h) in RESOLUTIONS {
         group.bench_function(BenchmarkId::from_parameter(name), |b| {
             b.iter(|| {
-                let id = fgi::create_context(-1, -1, &[], extent(w, h), FORMAT).expect("context");
+                let id = fgi::create_context(None, None, Vec::new(), extent(w, h), FORMAT).expect("context");
                 fgi::delete_context(id).expect("delete");
             });
         });

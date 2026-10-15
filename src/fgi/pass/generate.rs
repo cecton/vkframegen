@@ -1,3 +1,5 @@
+use std::os::fd::OwnedFd;
+
 use ash::vk;
 
 use crate::fgi::core::buffer::Buffer;
@@ -54,7 +56,7 @@ impl Generate {
         in_img3: Image,
         in_img4: Image,
         in_img5: Image,
-        fds: &[i32],
+        fds: Vec<OwnedFd>,
         format: vk::Format,
     ) -> Result<Self> {
         let device = &vk.device;
@@ -79,16 +81,20 @@ impl Generate {
 
         let extent = in_img1.get_extent();
         let mut out_imgs = Vec::with_capacity(vk.generation_count as usize);
+        // no fds selects plain allocation for every output; otherwise one fd
+        // per generation index. Fds not yet imported close when `fds` drops.
+        let headless = fds.is_empty();
+        let mut fds = fds.into_iter();
         for i in 0..vk.generation_count {
-            let fd = if fds.is_empty() {
-                -1
+            let fd = if headless {
+                None
             } else {
-                fds.get(i as usize).copied().ok_or_else(|| {
+                Some(fds.next().ok_or_else(|| {
                     crate::fgi::error::VulkanError::new(
                         vk::Result::ERROR_INITIALIZATION_FAILED,
                         format!("fd missing for generation index {i}"),
                     )
-                })?
+                })?)
             };
             out_imgs.push(Image::from_fd(
                 device,
