@@ -251,9 +251,18 @@ impl SwapState {
                 fail(e)
             })?;
 
-        // prepare render passes
-        let cmd_pool =
-            unsafe { mini::CommandPool::new(next, device, dev.graphics_family) }.map_err(fail)?;
+        // prepare render passes. The engine context exists by now: on
+        // failure delete it here, nothing else knows its id (the swapchain
+        // is then registered degraded, without a context).
+        let cmd_pool = match unsafe { mini::CommandPool::new(next, device, dev.graphics_family) } {
+            Ok(pool) => pool,
+            Err(e) => {
+                if let Err(del) = engine::delete_context(ctx_id) {
+                    log_warn!("swapctx: delete_context({ctx_id}) after failed setup: {del}");
+                }
+                return Err(fail(e));
+            }
+        };
         let pass_infos = std::array::from_fn(|_| PassInfo::new_with_outs(X2_OUTS));
 
         log_info!("swapctx: created engine context id {ctx_id}");
