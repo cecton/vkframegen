@@ -609,14 +609,19 @@ fn chain_create_swapchain(device: vk::Device) -> Option<PfnCreateSwapchain> {
         .or_else(|| resolve_destroy_via_gpa::<PfnCreateSwapchain>(device, "vkCreateSwapchainKHR"))
 }
 
-static HELD_NOW: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+/// Tags of every tracked lock currently held, across threads and nesting
+/// (a single slot was cleared by the first release, losing locks still
+/// held, and overwritten by a second holder).
+static HELD_NOW: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
 pub(crate) struct TrackedGuard<T: 'static>(std::sync::MutexGuard<'static, T>, &'static str);
 
 impl<T: 'static> Drop for TrackedGuard<T> {
     fn drop(&mut self) {
-        if let Ok(mut held) = HELD_NOW.lock() {
-            *held = None;
+        if let Ok(mut held) = HELD_NOW.lock()
+            && let Some(i) = held.iter().position(|t| *t == self.1)
+        {
+            held.swap_remove(i);
         }
         crate::log_trace!("locks: released {}", self.1);
     }
@@ -640,18 +645,16 @@ pub(crate) fn lock_tracked<T: 'static>(m: &'static Mutex<T>, tag: &'static str) 
         Ok(g) => g,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
-            let holder = {
-                let held = HELD_NOW.lock();
-                held.ok()
-                    .and_then(|h| h.as_ref().map(|s| (*s).to_string()))
-                    .unwrap_or_else(|| "(held-now lock poisoned)".to_string())
-            };
-            crate::log_error!("locks: waiting on {tag}; held by {holder:?}");
+            let holder = HELD_NOW
+                .lock()
+                .map(|h| format!("{:?}", *h))
+                .unwrap_or_else(|_| "(held-now lock poisoned)".to_string());
+            crate::log_error!("locks: waiting on {tag}; held by {holder}");
             m.lock().unwrap_or_else(|p| p.into_inner())
         }
     };
     if let Ok(mut held) = HELD_NOW.lock() {
-        *held = Some(tag);
+        held.push(tag);
     }
     TrackedGuard(g, tag)
 }
@@ -1984,6 +1987,24 @@ fn name_cstr(name: *const c_char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn held(tag: &str) -> usize {
+        HELD_NOW.lock().unwrap().iter().filter(|t| **t == tag).count()
+    }
+
+    #[test]
+    fn lock_tracker_keeps_outer_lock_after_inner_release() {
+        static OUTER: Mutex<()> = Mutex::new(());
+        static INNER: Mutex<()> = Mutex::new(());
+        let outer = lock_tracked(&OUTER, "test.tracker.outer");
+        let inner = lock_tracked(&INNER, "test.tracker.inner");
+        assert_eq!((held("test.tracker.outer"), held("test.tracker.inner")), (1, 1));
+        drop(inner);
+        assert_eq!(held("test.tracker.outer"), 1, "releasing the inner lock forgot the outer one");
+        assert_eq!(held("test.tracker.inner"), 0);
+        drop(outer);
+        assert_eq!(held("test.tracker.outer"), 0);
+    }
 
     #[test]
     fn present_result_reported_to_app() {
