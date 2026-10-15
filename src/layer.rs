@@ -19,6 +19,11 @@ pub fn read() -> &'static Config {
                 cfg.flow_scale,
                 cfg.hdr
             );
+            // clear the MESA present-mode override so our FIFO enforcement
+            // is not fought; once per process, like the reference ctor
+            crate::log_debug!("config: unsafe entry: remove_var MESA_VK_WSI_PRESENT_MODE");
+            unsafe { std::env::remove_var("MESA_VK_WSI_PRESENT_MODE") };
+            crate::log_info!("MESA_VK_WSI_PRESENT_MODE removed");
         } else {
             crate::log_info!("config: inert");
         }

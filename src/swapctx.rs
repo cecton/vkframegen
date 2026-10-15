@@ -137,14 +137,6 @@ impl PassInfo {
     }
 }
 
-struct EnvGuard;
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        unsafe { std::env::remove_var("VKFRAMEGEN_DISABLE") };
-    }
-}
-
 pub struct SwapState {
     dev: DevCtx,
     swapchain: vk::SwapchainKHR,
@@ -234,10 +226,9 @@ impl SwapState {
             out_fds.push(fd);
         }
 
-        // initialize the engine under the re-entrancy guard
+        // initialize the engine (it keeps this layer out of its private
+        // instance itself; see hooks::EngineInstanceGuard)
         let uuid = device_uuid_for(physical_device).map_err(fail)?;
-        let _guard = EnvGuard;
-        unsafe { std::env::set_var("VKFRAMEGEN_DISABLE", "1") };
 
         let generation_count = MULTIPLIER - 1;
         // Engine initialization failure is terminal for the process
@@ -259,7 +250,6 @@ impl SwapState {
                 crate::config::disable_force_2x("engine context creation failed");
                 fail(e)
             })?;
-        drop(_guard);
 
         // prepare render passes
         let cmd_pool =

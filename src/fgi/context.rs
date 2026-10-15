@@ -414,7 +414,13 @@ fn build_state(
             format!("Unable to load Vulkan loader: {e}"),
         )
     })?;
-    let instance = Instance::new(entry.static_fn().get_instance_proc_addr)?;
+    // only the instance needs the layer kept out: its devices inherit the
+    // instance's layer list, and nothing later re-enters the loader's
+    // implicit-layer scan
+    let instance = {
+        let _guard = crate::hooks::EngineInstanceGuard::enter();
+        Instance::new(entry.static_fn().get_instance_proc_addr)?
+    };
     let device = Device::new(instance.clone(), device_uuid)?;
     let command_pool = CommandPool::new(&device)?;
     let descriptor_pool = DescriptorPool::new(&device)?;

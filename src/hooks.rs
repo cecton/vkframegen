@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::layer;
@@ -754,12 +755,51 @@ pub fn destroy_fn(name: &str) -> Option<usize> {
     }
 }
 
-/// Re-entrancy guard: while the fgi engine is initializing/creating its
-/// contexts it sets `VKFRAMEGEN_DISABLE=1` (manifest `disable_environment`);
-/// every hook path then falls back to passthrough so the engine's own Vulkan
-/// objects are never intercepted.
+static ENGINE_INSTANCE_GUARD: AtomicBool = AtomicBool::new(false);
+
+/// Re-entrancy guard: true while the fgi engine creates its private Vulkan
+/// instance (see `EngineInstanceGuard`); every hook path then falls back to
+/// passthrough. A user-set `VKFRAMEGEN_DISABLE=1` is already folded into
+/// `Config::enabled`, so the hooks never read the environment per call
+/// (reading it races with the guard's write on other threads).
 pub fn env_disabled() -> bool {
-    std::env::var("VKFRAMEGEN_DISABLE").ok().as_deref() == Some("1")
+    ENGINE_INSTANCE_GUARD.load(Ordering::Acquire)
+}
+
+/// Scope in which the engine creates its private instance: sets
+/// `VKFRAMEGEN_DISABLE=1` so the loader keeps this implicit layer out of
+/// that instance (manifest `disable_environment`; its devices inherit the
+/// instance's layer list), and restores the previous value on drop.
+///
+/// Writing the environment while the host's threads run is a data race
+/// with any C `getenv`, so the window is kept to the instance creation
+/// alone: once per process, not per swapchain.
+pub struct EngineInstanceGuard {
+    previous: Option<std::ffi::OsString>,
+}
+
+impl EngineInstanceGuard {
+    pub fn enter() -> Self {
+        let previous = std::env::var_os("VKFRAMEGEN_DISABLE");
+        ENGINE_INSTANCE_GUARD.store(true, Ordering::Release);
+        log_debug!("hooks: unsafe entry: set_var VKFRAMEGEN_DISABLE=1 (engine instance creation)");
+        // invariant: unavoidable env write (loader protocol), confined to
+        // this scope; the layer itself no longer reads the variable per call
+        unsafe { std::env::set_var("VKFRAMEGEN_DISABLE", "1") };
+        Self { previous }
+    }
+}
+
+impl Drop for EngineInstanceGuard {
+    fn drop(&mut self) {
+        log_debug!("hooks: unsafe entry: restore VKFRAMEGEN_DISABLE (engine instance created)");
+        // invariant: see `enter`
+        match self.previous.take() {
+            Some(v) => unsafe { std::env::set_var("VKFRAMEGEN_DISABLE", v) },
+            None => unsafe { std::env::remove_var("VKFRAMEGEN_DISABLE") },
+        }
+        ENGINE_INSTANCE_GUARD.store(false, Ordering::Release);
+    }
 }
 
 #[allow(clippy::missing_safety_doc)]
@@ -1125,14 +1165,10 @@ pub unsafe fn hook_vkCreateInstance_body(
     };
 
     // Active path: request the instance extensions the engine needs
-    // (reference `myvkCreateInstance`) and clear the MESA present-mode
-    // override so our FIFO enforcement is not fought (reference ctor).
+    // (reference `myvkCreateInstance`); the MESA present-mode override is
+    // cleared once at config load (reference ctor), not per instance.
     // Inert: forward the app's create info untouched.
     let enabled = layer::read().enabled;
-    if enabled {
-        unsafe { std::env::remove_var("MESA_VK_WSI_PRESENT_MODE") };
-        log_info!("MESA_VK_WSI_PRESENT_MODE removed");
-    }
     let ext_buf: Vec<*const c_char>;
     let mut modified_info: vk::InstanceCreateInfo<'_> = unsafe { *p_create_info };
     let info_to_use: *const vk::InstanceCreateInfo<'_> = if enabled {
@@ -1566,7 +1602,7 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
     queue: vk::Queue,
     p_present_info: *const vk::PresentInfoKHR<'_>,
 ) -> vk::Result {
-    // Re-entrancy / inert gates: during engine init (DISABLE env) and when
+    // Re-entrancy / inert gates: during engine instance creation (guard) and when
     // the layer is inert the present must simply go through the chain.
     let info = unsafe { &*p_present_info };
     if !layer::read().enabled || env_disabled() {
