@@ -1,13 +1,14 @@
 use std::ffi::CStr;
 use std::os::raw::c_char;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ash::vk::{self, Handle as _};
 
 use crate::config::Config;
 
 static CFG: OnceLock<Config> = OnceLock::new();
-static PANIC_LOGGED: Mutex<u8> = Mutex::new(0);
+static PANIC_LOGGED: AtomicBool = AtomicBool::new(false);
 
 pub fn read() -> &'static Config {
     CFG.get_or_init(|| {
@@ -31,11 +32,18 @@ pub fn read() -> &'static Config {
     })
 }
 
-fn log_panic_once(ctx: &str) {
-    if let Ok(mut seen) = PANIC_LOGGED.lock() {
-        *seen |= 1;
+/// Log the first recovered panic only (a panicking proc-addr lookup would
+/// otherwise log on every call); returns whether this call logged.
+fn log_panic_once(ctx: &str) -> bool {
+    log_panic_once_in(&PANIC_LOGGED, ctx)
+}
+
+fn log_panic_once_in(logged: &AtomicBool, ctx: &str) -> bool {
+    let first = !logged.swap(true, Ordering::Relaxed);
+    if first {
         crate::log_error!("panic recovered in {ctx}; returning null/0, continuing passthrough");
     }
+    first
 }
 
 #[unsafe(no_mangle)]
@@ -115,4 +123,19 @@ fn layer_get_device_proc_addr(device: vk::Device, name: *const c_char) -> *const
         return forward(Some(f));
     }
     forward(crate::hooks::device_fn(&lookup))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // own flag, not PANIC_LOGGED: another test in this binary reaching a
+    // recovered proc-addr panic first must not make this one fail
+    #[test]
+    fn panic_logged_once() {
+        let logged = AtomicBool::new(false);
+        assert!(log_panic_once_in(&logged, "first"));
+        assert!(!log_panic_once_in(&logged, "second"));
+        assert!(!log_panic_once_in(&logged, "third"));
+    }
 }
