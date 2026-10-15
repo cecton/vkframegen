@@ -1644,6 +1644,21 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
         return passthrough_queue_present(queue, p_present_info, Some(states.device));
     }
 
+    // The framegen present drives exactly one swapchain; the reference
+    // presents only the first entry and silently drops the others, whose
+    // images then never return to the app. Present several swapchains at
+    // once through the chain instead, without framegen (the FIFO rewrite
+    // above still applies; frame_idx and engine slots are left as they are).
+    if info.swapchain_count != 1 {
+        if rate_limit("swapchain.multiPresent", 5) {
+            log_warn!(
+                "vkQueuePresentKHR: {} swapchains in one present; framegen supports one, passthrough",
+                info.swapchain_count
+            );
+        }
+        return passthrough_queue_present(queue, p_present_info, Some(states.device));
+    }
+
     // collect the app's wait semaphores (owned copy, reference protocol)
     if info.wait_semaphore_count > 0 && info.p_wait_semaphores.is_null() {
         log_error!("vkQueuePresentKHR: wait semaphores null-ptr with non-zero count");
