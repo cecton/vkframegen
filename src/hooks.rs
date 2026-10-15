@@ -1679,7 +1679,7 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
     let present = unsafe { guard.present(info.p_next, queue, &semaphores, image_index) };
     drop(guard);
 
-    match present {
+    let result = match present {
         Ok(res) => {
             if let Some(entry) = crate::hooks::lock_tracked(swap_states_map(), "SWAP_STATES")
                 .get_mut(&sraw)
@@ -1741,7 +1741,24 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
             }
             translate_present_error(e)
         }
+    };
+    // our own chained presents carry no pResults, so report the outcome
+    // for the app's (single) swapchain ourselves
+    unsafe { report_present_result(info, result) }
+}
+
+/// Write `result` to the app's `pResults[0]` when it asked for per-swapchain
+/// results (`pResults` is optional; only called for single-swapchain
+/// presents).
+///
+/// # Safety
+/// `info.p_results`, when non-null, must point to `swapchain_count` writable
+/// results (Vulkan valid usage).
+unsafe fn report_present_result(info: &vk::PresentInfoKHR<'_>, result: vk::Result) -> vk::Result {
+    if !info.p_results.is_null() && info.swapchain_count > 0 {
+        unsafe { *info.p_results = result };
     }
+    result
 }
 
 /// Map a SwapState::present failure to an app-visible vk::Result: real Vulkan
@@ -1967,6 +1984,25 @@ fn name_cstr(name: *const c_char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn present_result_reported_to_app() {
+        let swapchains = [vk::SwapchainKHR::from_raw(1)];
+        let indices = [0u32];
+        let mut results = [vk::Result::ERROR_UNKNOWN];
+        let info = vk::PresentInfoKHR::default()
+            .swapchains(&swapchains)
+            .image_indices(&indices)
+            .results(&mut results);
+        let got = unsafe { report_present_result(&info, vk::Result::SUBOPTIMAL_KHR) };
+        assert_eq!(got, vk::Result::SUBOPTIMAL_KHR);
+        assert_eq!(results[0], vk::Result::SUBOPTIMAL_KHR);
+
+        // pResults is optional
+        let info = vk::PresentInfoKHR::default().swapchains(&swapchains).image_indices(&indices);
+        let got = unsafe { report_present_result(&info, vk::Result::ERROR_OUT_OF_DATE_KHR) };
+        assert_eq!(got, vk::Result::ERROR_OUT_OF_DATE_KHR);
+    }
 
     #[test]
     fn rate_limit_success_resets_shared_counter() {
