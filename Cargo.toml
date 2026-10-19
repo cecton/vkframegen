@@ -24,3 +24,8 @@ harness = false
 [[bench]]
 name = "present"
 harness = false
+
+[workspace]
+members = [".", "xtask"]
+# built by `cargo xtask shaders` for the SPIR-V target, never by the host build
+exclude = ["shaders"]

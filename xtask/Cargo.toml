@@ -1,0 +1,9 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# its rustc_codegen_spirv pins the nightly the flake provides (see flake.nix)
+spirv-builder = "0.11.0"
