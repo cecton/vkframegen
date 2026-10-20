@@ -1,5 +1,5 @@
 //! End-to-end present benchmark through the real Vulkan loader with the
-//! freshly built layer (`target/<profile>/libvkframegen_x2.so`) injected as
+//! freshly built layer (`<target dir>/release/libvkframegen_x2.so`) injected as
 //! an extra implicit layer, on a `VK_EXT_headless_surface` swapchain (no
 //! window). Measures what the application sees: the CPU time of its
 //! `vkQueuePresentKHR` call and the wall time of an acquire+present frame.
@@ -8,6 +8,9 @@
 //! environment and is part of the benchmark id:
 //!   `cargo bench --bench present`                 (inert)
 //!   `VKFRAMEGEN=1 cargo bench --bench present`    (active)
+//! Each mode runs twice: `present/<mode>` with the layer's present pacing as
+//! it ships, and `present/<mode>-unpaced` on a device that enables
+//! `VK_KHR_present_id` itself, which keeps the layer from pacing.
 //! Skips itself when the loader, the layer library or headless surfaces are
 //! unavailable.
 
@@ -36,9 +39,14 @@ fn inject_layer() -> Option<()> {
         eprintln!("present bench skipped: cdylib rebuild failed");
         return None;
     }
-    let exe = std::env::current_exe().ok()?;
-    // target/<profile>/deps/present-<hash> -> target/<profile>
-    let profile_dir = exe.parent()?.parent()?;
+    // the release dir of the target dir: the bench executable itself may
+    // live elsewhere (build-dir layouts put it under build/<pkg>/<hash>/out)
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
+    // absolute: the loader resolves a relative library_path against the
+    // manifest's directory, not the working directory
+    let profile_dir = std::path::absolute(target_dir.join("release")).ok()?;
     let lib = profile_dir.join("libvkframegen_x2.so");
     if !lib.exists() {
         eprintln!("present bench skipped: {} not built", lib.display());
@@ -91,7 +99,9 @@ struct Harness {
 }
 
 impl Harness {
-    fn new(width: u32, height: u32) -> Result<Self, String> {
+    /// `unpaced`: the device also enables `VK_KHR_present_id`, so the layer
+    /// leaves present pacing off for it (an app using present ids itself).
+    fn new(width: u32, height: u32, unpaced: bool) -> Result<Self, String> {
         let entry = unsafe { ash::Entry::load() }.map_err(|e| e.to_string())?;
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
         let exts = [
@@ -126,7 +136,17 @@ impl Harness {
         let queues = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(family)
             .queue_priorities(&prio)];
-        let dev_exts = [ash::khr::swapchain::NAME.as_ptr()];
+        let mut dev_exts = vec![ash::khr::swapchain::NAME.as_ptr()];
+        if unpaced {
+            let has_present_id = unsafe { instance.enumerate_device_extension_properties(pd) }
+                .map_err(|e| e.to_string())?
+                .iter()
+                .any(|p| p.extension_name_as_c_str() == Ok(ash::khr::present_id::NAME));
+            if !has_present_id {
+                return Err("device lacks VK_KHR_present_id".into());
+            }
+            dev_exts.push(ash::khr::present_id::NAME.as_ptr());
+        }
         let device = unsafe {
             instance.create_device(
                 pd,
@@ -236,49 +256,55 @@ fn present(c: &mut Criterion) {
         return;
     }
 
-    for (name, w, h) in RESOLUTIONS {
-        let mut harness = match Harness::new(w, h) {
-            Ok(h) => h,
-            Err(e) => {
-                eprintln!("present bench skipped: {e}");
-                return;
-            }
-        };
-        for _ in 0..30 {
-            harness.frame();
-        }
-
-        let mut group = c.benchmark_group(format!("present/{mode}"));
-        group
-            .sample_size(20)
-            .measurement_time(Duration::from_secs(3));
-        group.bench_function(BenchmarkId::new("queue_present_call", name), |b| {
-            b.iter_custom(|iters| (0..iters).map(|_| harness.frame()).sum());
-        });
-        // paced: GPU idle before each frame, so this is the CPU cost the
-        // game's present thread pays when the GPU keeps up (the realistic
-        // case); the sleep is excluded from the measurement
-        group.bench_function(BenchmarkId::new("queue_present_call_paced", name), |b| {
-            b.iter_custom(|iters| {
-                (0..iters)
-                    .map(|_| {
-                        std::thread::sleep(PACE);
-                        harness.frame()
-                    })
-                    .sum()
-            });
-        });
-        group.bench_function(BenchmarkId::new("frame", name), |b| {
-            b.iter_custom(|iters| {
-                let t = Instant::now();
-                for _ in 0..iters {
-                    harness.frame();
+    for (suffix, unpaced) in [("", false), ("-unpaced", true)] {
+        for (name, w, h) in RESOLUTIONS {
+            let mut harness = match Harness::new(w, h, unpaced) {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("present{suffix} bench skipped: {e}");
+                    break;
                 }
-                t.elapsed()
-            });
-        });
-        group.finish();
+            };
+            bench_harness(c, &format!("present/{mode}{suffix}"), name, &mut harness);
+        }
     }
+}
+
+fn bench_harness(c: &mut Criterion, group_name: &str, name: &str, harness: &mut Harness) {
+    for _ in 0..30 {
+        harness.frame();
+    }
+
+    let mut group = c.benchmark_group(group_name);
+    group
+        .sample_size(20)
+        .measurement_time(Duration::from_secs(3));
+    group.bench_function(BenchmarkId::new("queue_present_call", name), |b| {
+        b.iter_custom(|iters| (0..iters).map(|_| harness.frame()).sum());
+    });
+    // paced: GPU idle before each frame, so this is the CPU cost the
+    // game's present thread pays when the GPU keeps up (the realistic
+    // case); the sleep is excluded from the measurement
+    group.bench_function(BenchmarkId::new("queue_present_call_paced", name), |b| {
+        b.iter_custom(|iters| {
+            (0..iters)
+                .map(|_| {
+                    std::thread::sleep(PACE);
+                    harness.frame()
+                })
+                .sum()
+        });
+    });
+    group.bench_function(BenchmarkId::new("frame", name), |b| {
+        b.iter_custom(|iters| {
+            let t = Instant::now();
+            for _ in 0..iters {
+                harness.frame();
+            }
+            t.elapsed()
+        });
+    });
+    group.finish();
 }
 
 criterion_group!(benches, present);
