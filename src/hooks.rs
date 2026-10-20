@@ -805,6 +805,19 @@ impl Drop for EngineInstanceGuard {
     }
 }
 
+/// Display form of a queried name for the lookup logs.
+fn lookup_name(name: *const c_char) -> String {
+    if name.is_null() {
+        "<null>".to_owned()
+    } else {
+        format!("{:?}", name_cstr(name))
+    }
+}
+
+/// Resolves `name` through the next layer's GIPA captured for `raw`. A null
+/// from that GIPA is the chain's answer (the command is not exposed) and is
+/// returned as is; the global GIPA is only a fallback for an instance with
+/// no captured entry.
 #[allow(clippy::missing_safety_doc)]
 pub unsafe fn next_gipa_for(raw: vk::Instance, name: *const c_char) -> usize {
     let key = raw.as_raw() as isize;
@@ -813,10 +826,13 @@ pub unsafe fn next_gipa_for(raw: vk::Instance, name: *const c_char) -> usize {
         .and_then(|next| next.gipa);
     if let Some(gipa) = captured {
         let addr = unsafe { gipa(raw, name) } as usize;
-        if addr != 0 {
-            return addr;
+        if addr == 0 {
+            log_trace!(
+                "instance {key:#x}: chain GIPA returned null for {}",
+                lookup_name(name)
+            );
         }
-        log_debug!("instance {key:#x}: chain GIPA returned null; falling back to global");
+        return addr;
     }
     let global = GLOBAL_NEXT_GIPA.get().copied().unwrap_or(0);
     if global != 0 {
@@ -828,23 +844,24 @@ pub unsafe fn next_gipa_for(raw: vk::Instance, name: *const c_char) -> usize {
         };
         let addr = unsafe { gipa(raw, name) } as usize;
         if addr != 0 {
+            log_debug!(
+                "instance {key:#x}: no captured chain GIPA; {} resolved via global GIPA",
+                lookup_name(name)
+            );
             return addr;
         }
-        log_debug!("instance {key:#x}: global chain GIPA returned null");
     }
-    if !name.is_null() {
-        log_debug!(
-            "next_gipa_for: no captured chain GIPA for instance {key:#x} name {:?}; returning null",
-            name_cstr(name)
-        );
-    } else {
-        log_debug!(
-            "next_gipa_for: no captured chain GIPA for instance {key:#x}; name null; returning null"
-        );
-    }
+    log_debug!(
+        "next_gipa_for: no captured chain GIPA for instance {key:#x} and no global result for {}; returning null",
+        lookup_name(name)
+    );
     0
 }
 
+/// Resolves `name` through the next layer's GPA captured for `raw`. A null
+/// from that GPA is the chain's answer (the command is not exposed) and is
+/// returned as is; the global GPA is only a fallback for a device with no
+/// captured entry.
 #[allow(clippy::missing_safety_doc)]
 pub unsafe fn next_gpa_for(raw: vk::Device, name: *const c_char) -> usize {
     let key = raw.as_raw() as isize;
@@ -853,10 +870,13 @@ pub unsafe fn next_gpa_for(raw: vk::Device, name: *const c_char) -> usize {
         .and_then(|next| next.gpa);
     if let Some(gpa) = captured {
         let addr = unsafe { gpa(raw, name) } as usize;
-        if addr != 0 {
-            return addr;
+        if addr == 0 {
+            log_trace!(
+                "device {key:#x}: chain GPA returned null for {}",
+                lookup_name(name)
+            );
         }
-        log_debug!("device {key:#x}: chain GPA returned null; falling back to global");
+        return addr;
     }
     let global = GLOBAL_NEXT_GDPA.get().copied().unwrap_or(0);
     if global != 0 {
@@ -868,20 +888,17 @@ pub unsafe fn next_gpa_for(raw: vk::Device, name: *const c_char) -> usize {
         };
         let addr = unsafe { gpa(raw, name) } as usize;
         if addr != 0 {
+            log_debug!(
+                "device {key:#x}: no captured chain GPA; {} resolved via global GPA",
+                lookup_name(name)
+            );
             return addr;
         }
-        log_debug!("device {key:#x}: global chain GPA returned null");
     }
-    if !name.is_null() {
-        log_debug!(
-            "next_gpa_for: no captured chain GPA for device {key:#x} name {:?}; returning null",
-            name_cstr(name)
-        );
-    } else {
-        log_debug!(
-            "next_gpa_for: no captured chain GPA for device {key:#x}; name null; returning null"
-        );
-    }
+    log_debug!(
+        "next_gpa_for: no captured chain GPA for device {key:#x} and no global result for {}; returning null",
+        lookup_name(name)
+    );
     0
 }
 
