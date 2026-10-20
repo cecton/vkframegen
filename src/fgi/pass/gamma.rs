@@ -9,7 +9,6 @@ use crate::fgi::core::sampler::Sampler;
 use crate::fgi::core::shadermodule::ShaderModule;
 use crate::fgi::error::Result;
 use crate::fgi::pass::{EngineCtx, internal_image, unknown};
-use crate::fgi::shaders_blob::REFERENCE_ENTRY;
 use crate::fgi::utils::BarrierBuilder;
 
 /// Compute shader descriptor-type table for one gamma step, mirroring the
@@ -86,11 +85,7 @@ impl Gamma {
                 &format!("gamma{step}"),
                 gamma_shader_table(step),
             )?);
-            pipelines.push(vk.shaders.get_pipeline(
-                device,
-                &format!("gamma{step}"),
-                REFERENCE_ENTRY,
-            )?);
+            pipelines.push(vk.shaders.get_pipeline(device, &format!("gamma{step}"))?);
         }
         let samplers: [Sampler; 3] = [
             vk.resources.get_sampler(

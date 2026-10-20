@@ -8,7 +8,6 @@ use crate::fgi::core::pipeline::Pipeline;
 use crate::fgi::core::sampler::Sampler;
 use crate::fgi::error::Result;
 use crate::fgi::pass::EngineCtx;
-use crate::fgi::shaders_blob::REFERENCE_ENTRY;
 use crate::fgi::utils::BarrierBuilder;
 
 /// Descriptor-type table, mirroring the C++ `getShader("mipmaps")` call.
@@ -53,7 +52,7 @@ impl Mipmaps {
         let shader_module = vk
             .shaders
             .get_shader(device, "mipmaps", mipmaps_shader_table())?;
-        let pipeline = vk.shaders.get_pipeline(device, "mipmaps", REFERENCE_ENTRY)?;
+        let pipeline = vk.shaders.get_pipeline(device, "mipmaps")?;
         let buffer = vk.resources.get_buffer(device, 0.0, false, false)?;
         let sampler = vk.resources.get_sampler(
             device,

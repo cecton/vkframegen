@@ -10,7 +10,6 @@ use crate::fgi::core::pipeline::Pipeline;
 use crate::fgi::core::sampler::Sampler;
 use crate::fgi::error::Result;
 use crate::fgi::pass::EngineCtx;
-use crate::fgi::shaders_blob::REFERENCE_ENTRY;
 use crate::fgi::utils::BarrierBuilder;
 
 #[derive(Clone)]
@@ -67,7 +66,7 @@ impl Generate {
             .get_shader(device, "generate", generate_shader_table())?;
         let pipeline = vk
             .shaders
-            .get_pipeline(device, "generate", REFERENCE_ENTRY)?;
+            .get_pipeline(device, "generate")?;
         let sampler0 = vk.resources.get_sampler(
             device,
             vk::SamplerAddressMode::CLAMP_TO_BORDER,

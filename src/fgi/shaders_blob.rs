@@ -1,8 +1,25 @@
-/// Entry point name of every committed reference blob: the DXBC translation
-/// wraps its body in a `main` that calls `cs_main`, so all 26 modules share
-/// it. A rust-gpu build of the same shader names its entry after the shader
-/// instead, which is why `Pipeline::new` takes the name as a parameter.
-pub const REFERENCE_ENTRY: &std::ffi::CStr = c"main";
+/// Compute entry point of every committed module: the rust-gpu build names it
+/// after the shader (the reference blobs called theirs `main`). The engine
+/// hands this to `Pipeline::new`, so the name has to follow whatever ships.
+/// `entry_points_match_spirv` below keeps the table honest against the bytes.
+pub fn entry(name: &str) -> Option<&'static std::ffi::CStr> {
+    match name {
+        "mipmaps" => Some(c"mipmaps"),
+        "generate" => Some(c"generate"),
+        _ => {
+            let (kind, idx) = indexed(name)?;
+            entry_table(kind).get(idx).copied()
+        }
+    }
+}
+
+const ALPHA_ENTRY: [&std::ffi::CStr; 4] = [c"alpha0", c"alpha1", c"alpha2", c"alpha3"];
+const BETA_ENTRY: [&std::ffi::CStr; 5] = [c"beta0", c"beta1", c"beta2", c"beta3", c"beta4"];
+const GAMMA_ENTRY: [&std::ffi::CStr; 5] = [c"gamma0", c"gamma1", c"gamma2", c"gamma3", c"gamma4"];
+const DELTA_ENTRY: [&std::ffi::CStr; 10] = [
+    c"delta0", c"delta1", c"delta2", c"delta3", c"delta4", c"delta5", c"delta6", c"delta7",
+    c"delta8", c"delta9",
+];
 
 pub const MIPMAPS: &[u8] = include_bytes!("../shaders/mipmaps.spv");
 pub const ALPHA: [&[u8]; 4] = [
@@ -39,17 +56,36 @@ pub const DELTA: [&[u8]; 10] = [
 ];
 pub const GENERATE: &[u8] = include_bytes!("../shaders/generate.spv");
 
+/// Split a `<family><index>` name into its family and index.
+fn indexed(name: &str) -> Option<(&str, usize)> {
+    let last = name.char_indices().next_back()?;
+    if !last.1.is_ascii_digit() {
+        return None;
+    }
+    let (kind, idx) = name.split_at(name.len() - 1);
+    Some((kind, idx.parse::<usize>().ok()?))
+}
+
+fn entry_table(family: &str) -> &'static [&'static std::ffi::CStr] {
+    if family.eq_ignore_ascii_case("alpha") {
+        &ALPHA_ENTRY
+    } else if family.eq_ignore_ascii_case("beta") {
+        &BETA_ENTRY
+    } else if family.eq_ignore_ascii_case("gamma") {
+        &GAMMA_ENTRY
+    } else if family.eq_ignore_ascii_case("delta") {
+        &DELTA_ENTRY
+    } else {
+        &[]
+    }
+}
+
 pub fn blob(name: &str) -> Option<&'static [u8]> {
     match name {
         "mipmaps" => Some(MIPMAPS),
         "generate" => Some(GENERATE),
         _ => {
-            let last = name.char_indices().next_back()?;
-            if !last.1.is_ascii_digit() {
-                return None;
-            }
-            let (kind, idx) = name.split_at(name.len() - 1);
-            let idx = idx.parse::<usize>().ok()?;
+            let (kind, idx) = indexed(name)?;
             let data: &[&[u8]] = if kind.eq_ignore_ascii_case("alpha") {
                 &ALPHA
             } else if kind.eq_ignore_ascii_case("beta") {
@@ -130,6 +166,37 @@ mod tests {
         assert!(blob("ALPHA0") == Some(ALPHA[0]));
         assert!(blob("Delta7") == Some(DELTA[7]));
     }
+
+    #[test]
+    fn entry_lookup() {
+        assert_eq!(entry("mipmaps"), Some(c"mipmaps"));
+        assert_eq!(entry("generate"), Some(c"generate"));
+        assert_eq!(entry("alpha0"), Some(c"alpha0"));
+        assert_eq!(entry("beta4"), Some(c"beta4"));
+        assert_eq!(entry("BETA4"), Some(c"beta4"));
+        assert_eq!(entry("gamma2"), Some(c"gamma2"));
+        assert_eq!(entry("delta9"), Some(c"delta9"));
+        assert_eq!(entry("alpha4"), None);
+        assert_eq!(entry("delta10"), None);
+        assert_eq!(entry("nonsense0"), None);
+        assert_eq!(entry(""), None);
+        // every blob the engine can load also has an entry point name
+        for name in names() {
+            assert!(blob(&name).is_some(), "{name} has no blob");
+            assert!(entry(&name).is_some(), "{name} has no entry point");
+        }
+    }
+
+}
+
+/// Every shader name the engine can load, in the order the tables list them.
+#[cfg(test)]
+fn names() -> Vec<String> {
+    let mut names = vec!["mipmaps".to_owned(), "generate".to_owned()];
+    for (family, count) in [("alpha", 4), ("beta", 5), ("gamma", 5), ("delta", 10)] {
+        names.extend((0..count).map(|i| format!("{family}{i}")));
+    }
+    names
 }
 
 /// Ground-truth check of the hand-written descriptor tables in `fgi::pass`:
@@ -244,5 +311,50 @@ mod reflect {
             errs.extend(check(&format!("delta{i}"), b, delta::delta_shader_table(i)));
         }
         assert!(errs.is_empty(), "{}", errs.join("\n"));
+    }
+
+    /// The string table above must equal what each committed module actually
+    /// declares: a shader whose entry point moved would otherwise fail only
+    /// at pipeline creation, on the GPU.
+    #[test]
+    fn entry_points_match_spirv() {
+        let mut errs = Vec::new();
+        for name in names() {
+            let bytes = blob(&name).expect("blob for a listed name");
+            let got = entries(bytes);
+            let want = entry(&name).expect("entry point for a listed name");
+            if got != [want.to_string_lossy().into_owned()] {
+                errs.push(format!("{name}: module declares {got:?}, table has {want:?}"));
+            }
+        }
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+    }
+
+    /// Entry point names declared by a module, in order.
+    fn entries(blob: &[u8]) -> Vec<String> {
+        const OP_ENTRY_POINT: u16 = 15;
+        let words: Vec<u32> = blob
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect();
+        let mut out = Vec::new();
+        let mut i = 5;
+        while i < words.len() {
+            let (len, op) = ((words[i] >> 16) as usize, (words[i] & 0xffff) as u16);
+            if op == OP_ENTRY_POINT {
+                // [ExecutionModel, EntryPoint id, name...]
+                let start = i + 3;
+                let name: Vec<u8> = words[start..i + len]
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .take_while(|b| *b != 0)
+                    .collect();
+                out.push(String::from_utf8_lossy(&name).into_owned());
+            }
+            i += len;
+        }
+        out
     }
 }

@@ -9,7 +9,6 @@ use crate::fgi::core::sampler::Sampler;
 use crate::fgi::core::shadermodule::ShaderModule;
 use crate::fgi::error::Result;
 use crate::fgi::pass::{EngineCtx, internal_image, unknown};
-use crate::fgi::shaders_blob::REFERENCE_ENTRY;
 use crate::fgi::utils::BarrierBuilder;
 
 /// Compute shader descriptor-type table for one delta step, mirroring the
@@ -110,11 +109,7 @@ impl Delta {
                 &format!("delta{step}"),
                 delta_shader_table(step),
             )?);
-            pipelines.push(vk.shaders.get_pipeline(
-                device,
-                &format!("delta{step}"),
-                REFERENCE_ENTRY,
-            )?);
+            pipelines.push(vk.shaders.get_pipeline(device, &format!("delta{step}"))?);
         }
         let samplers: [Sampler; 3] = [
             vk.resources.get_sampler(

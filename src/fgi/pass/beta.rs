@@ -10,7 +10,6 @@ use crate::fgi::core::shadermodule::ShaderModule;
 use crate::fgi::device::Device;
 use crate::fgi::error::Result;
 use crate::fgi::pass::{EngineCtx, internal_image, unknown};
-use crate::fgi::shaders_blob::REFERENCE_ENTRY;
 use crate::fgi::utils::BarrierBuilder;
 
 /// Compute shader descriptor-type table for one beta step, mirroring the
@@ -67,11 +66,7 @@ impl Beta {
                 &format!("beta{step}"),
                 beta_shader_table(step),
             )?);
-            pipelines.push(vk.shaders.get_pipeline(
-                device,
-                &format!("beta{step}"),
-                REFERENCE_ENTRY,
-            )?);
+            pipelines.push(vk.shaders.get_pipeline(device, &format!("beta{step}"))?);
         }
         let samplers: [Sampler; 2] = [
             vk.resources.get_sampler(

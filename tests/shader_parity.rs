@@ -1,11 +1,16 @@
-//! Differential tests: every committed reference blob against the rust-gpu
-//! build of the same shader, on the same inputs, compared on the GPU.
+//! Differential tests: every reference blob against the rust-gpu build of the
+//! same shader, on the same inputs, compared on the GPU.
 //!
 //! Own test binary: it creates its own Vulkan device, which would race the
 //! process-global engine state the unit tests use, and it needs a GPU.
 //!
-//! Skipped, with a message, when no Vulkan device is available or when
-//! `target/spirv-out` is empty because `cargo xtask shaders` has not run.
+//! The reference blobs live in `tests/fixtures/shaders` and are never
+//! rewritten: they are the baseline that says the port still computes what the
+//! original DXBC translation computed. The candidate is what the engine ships,
+//! `src/shaders`, written by `cargo xtask shaders`.
+//!
+//! Skipped, with a message, when no Vulkan device is available or when the
+//! shipped modules are missing because `cargo xtask shaders` has not run.
 //!
 //! Run: `cargo test --test shader_parity -- --nocapture`
 //!
@@ -53,6 +58,11 @@ use cases::{Kind, bindings};
 /// Entry point of every committed blob; a rust-gpu build names it after the
 /// shader instead.
 const BLOB_ENTRY: &str = "main";
+/// The reference blobs, kept unchanged as the comparison baseline: the port
+/// is only trustworthy while it is measured against what shipped before it.
+const FIXTURES: &str = "tests/fixtures/shaders";
+/// The modules the engine embeds, written by `cargo xtask shaders`.
+const SHIPPED: &str = "src/shaders";
 /// `fgi::pass::internal_image`: the internal working images.
 const INTERNAL: vk::Format = vk::Format::R8G8B8A8_UNORM;
 /// The delta/gamma outputs and the generate target.
@@ -983,12 +993,13 @@ fn workgroup(blob: &[u8]) -> (u32, u32, u32) {
 }
 
 fn reference(name: &str) -> Vec<u8> {
-    std::fs::read(format!("src/shaders/{name}.spv"))
-        .unwrap_or_else(|e| panic!("read src/shaders/{name}.spv: {e}"))
+    std::fs::read(format!("{FIXTURES}/{name}.spv"))
+        .unwrap_or_else(|e| panic!("read {FIXTURES}/{name}.spv: {e}"))
 }
 
+/// The module the engine loads, as committed by `cargo xtask shaders`.
 fn candidate(name: &str) -> Option<Vec<u8>> {
-    std::fs::read(format!("target/spirv-out/{name}.spv")).ok()
+    std::fs::read(format!("{SHIPPED}/{name}.spv")).ok()
 }
 
 /// The GPU, or `None` (with the reason printed) when the test cannot run.
@@ -1011,7 +1022,7 @@ fn check(name: &str) {
         .unwrap_or_else(|| panic!("{name} is not in CASES"));
     let Some(rust) = candidate(name) else {
         eprintln!(
-            "{name}: skipped, target/spirv-out/{name}.spv missing (run `cargo xtask shaders`)"
+            "{name}: skipped, {SHIPPED}/{name}.spv missing (run `cargo xtask shaders`)"
         );
         return;
     };
@@ -1031,17 +1042,11 @@ fn check(name: &str) {
     let reference_rig = Rig::new(
         &gpu,
         case,
-        &format!("src/shaders/{name}.spv"),
+        &format!("{FIXTURES}/{name}.spv"),
         BLOB_ENTRY,
         &layout,
     );
-    let rust_rig = Rig::new(
-        &gpu,
-        case,
-        &format!("target/spirv-out/{name}.spv"),
-        name,
-        &layout,
-    );
+    let rust_rig = Rig::new(&gpu, case, &format!("{SHIPPED}/{name}.spv"), name, &layout);
     let sampled = layout
         .values()
         .filter(|k| **k == Kind::SampledImage)
@@ -1181,8 +1186,8 @@ parity_tests! {
 /// The case table must cover every committed blob, in both directions.
 #[test]
 fn cases_match_the_committed_blobs() {
-    let mut blobs: Vec<String> = std::fs::read_dir("src/shaders")
-        .expect("read src/shaders")
+    let mut blobs: Vec<String> = std::fs::read_dir(FIXTURES)
+        .expect("read the fixtures directory")
         .filter_map(|e| e.ok())
         .filter_map(|e| {
             let path = e.path();
@@ -1192,7 +1197,7 @@ fn cases_match_the_committed_blobs() {
     blobs.sort();
     let mut listed: Vec<String> = CASES.iter().map(|c| c.name.to_owned()).collect();
     listed.sort();
-    assert_eq!(blobs, listed, "CASES and src/shaders disagree");
+    assert_eq!(blobs, listed, "CASES and the fixtures disagree");
 }
 
 /// The comparison itself, without a GPU: rounding within tolerance is

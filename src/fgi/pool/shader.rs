@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::ffi::CStr;
 use std::sync::Mutex;
 
 use ash::vk;
@@ -58,16 +57,16 @@ impl ShaderPool {
 
     /// Retrieve a pipeline by name or create it from the matching shader.
     ///
-    /// `entry_point` names the compute entry of that module: the reference
-    /// blobs call it `main`, a rust-gpu build calls it after the shader. It
-    /// is part of the cache key, so the same shader name may back several
-    /// entry points.
-    pub fn get_pipeline(
-        &self,
-        device: &Device,
-        name: &str,
-        entry_point: &CStr,
-    ) -> Result<Pipeline> {
+    /// The entry point comes from the shader table (`shaders_blob::entry`)
+    /// rather than from the caller: it is a property of the module that
+    /// ships, and the passes would otherwise each have to repeat it.
+    pub fn get_pipeline(&self, device: &Device, name: &str) -> Result<Pipeline> {
+        let entry_point = shaders_blob::entry(name).ok_or_else(|| {
+            VulkanError::new(
+                vk::Result::ERROR_UNKNOWN,
+                format!("No entry point registered for shader '{name}'"),
+            )
+        })?;
         let key = (name.to_owned(), entry_point.to_string_lossy().into_owned());
         let pipelines = lock(&self.pipelines)?;
         if let Some(pipeline) = pipelines.get(&key) {
