@@ -70,7 +70,12 @@ pub const PACING_MAX_TIMEOUTS: u32 = 3;
 #[derive(Debug, Default)]
 pub struct Pacing {
     enabled: bool,
-    last_id: u64,
+    /// last id handed out: a present id is used up once submitted, even
+    /// when its present fails (ids must exceed every submitted one)
+    last_issued: u64,
+    /// id of the last real frame presented successfully, the only kind
+    /// worth waiting for
+    last_presented: u64,
     timeouts: u32,
 }
 
@@ -86,17 +91,22 @@ impl Pacing {
         self.enabled
     }
 
-    /// Present id for the next real frame, `None` when pacing is off.
-    pub fn next_id(&self) -> Option<u64> {
-        self.enabled.then_some(self.last_id + 1)
+    /// Present id for the next real frame, `None` when pacing is off. The
+    /// id is used up from here on, whether its present succeeds or not.
+    pub fn next_id(&mut self) -> Option<u64> {
+        if !self.enabled {
+            return None;
+        }
+        self.last_issued += 1;
+        Some(self.last_issued)
     }
 
     /// Records that the real frame carrying `id` was presented; returns the
-    /// id of the previous real frame, the one to wait for (none on the
-    /// first frame).
+    /// id of the previous successfully presented real frame, the one to
+    /// wait for (none on the first frame).
     pub fn presented(&mut self, id: u64) -> Option<u64> {
-        let prev = self.last_id;
-        self.last_id = id;
+        let prev = self.last_presented;
+        self.last_presented = id;
         (prev != 0).then_some(prev)
     }
 
@@ -771,6 +781,9 @@ mod tests {
             /// present id of every vkWaitForPresentKHR call
             static WAITS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
             static WAIT_RESULT: RefCell<vk::Result> = const { RefCell::new(vk::Result::SUCCESS) };
+            static PRESENTS: RefCell<usize> = const { RefCell::new(0) };
+            /// fail the n-th vkQueuePresentKHR call (1-based; 0 = never)
+            static FAIL_PRESENT_AT: RefCell<usize> = const { RefCell::new(0) };
         }
 
         fn record(ev: Ev) {
@@ -961,6 +974,13 @@ mod tests {
                     node = cur.p_next;
                 }
                 PRESENT_IDS.with(|v| v.borrow_mut().push(id));
+            }
+            let call = PRESENTS.with(|n| {
+                *n.borrow_mut() += 1;
+                *n.borrow()
+            });
+            if FAIL_PRESENT_AT.with(|f| *f.borrow()) == call {
+                return vk::Result::ERROR_OUT_OF_DATE_KHR;
             }
             record(Ev::Present {
                 waits: raws(p.p_wait_semaphores, p.wait_semaphore_count),
@@ -1243,13 +1263,20 @@ mod tests {
         }
 
         /// Runs `frames` frames with pacing on and returns the present ids
-        /// (generated, real, generated, ...) and the waited ids.
-        fn run_paced(frames: u32, wait_result: vk::Result) -> (Vec<u64>, Vec<u64>) {
+        /// (generated, real, generated, ...) and the waited ids. Every frame
+        /// must succeed unless `fail_present_at` (1-based present call, 0 =
+        /// none) makes one fail.
+        fn run_paced(
+            frames: u32,
+            wait_result: vk::Result,
+            fail_present_at: usize,
+        ) -> (Vec<u64>, Vec<u64>) {
             let mut st = stub_state();
             st.dev.next.wait_for_present = Some(wait_for_present);
             st.pacing = Pacing::new(true);
             DECODE_PNEXT.with(|d| *d.borrow_mut() = true);
             WAIT_RESULT.with(|r| *r.borrow_mut() = wait_result);
+            FAIL_PRESENT_AT.with(|f| *f.borrow_mut() = fail_present_at);
             for f in 0..frames {
                 let res = unsafe {
                     st.present_with(
@@ -1260,7 +1287,9 @@ mod tests {
                         stub_engine,
                     )
                 };
-                assert_eq!(res.unwrap(), vk::Result::SUCCESS);
+                if fail_present_at == 0 {
+                    assert_eq!(res.unwrap(), vk::Result::SUCCESS);
+                }
             }
             (
                 PRESENT_IDS.with(|v| v.borrow().clone()),
@@ -1272,7 +1301,7 @@ mod tests {
         /// present waits for the previous real frame.
         #[test]
         fn pacing_ids_real_frames_and_waits_for_previous() {
-            let (ids, waits) = run_paced(4, vk::Result::SUCCESS);
+            let (ids, waits) = run_paced(4, vk::Result::SUCCESS, 0);
             assert_eq!(ids, vec![0, 1, 0, 2, 0, 3, 0, 4]);
             assert_eq!(waits, vec![1, 2, 3]);
         }
@@ -1281,9 +1310,19 @@ mod tests {
         /// PACING_MAX_TIMEOUTS waits; the presents themselves still succeed.
         #[test]
         fn pacing_turns_off_after_consecutive_timeouts() {
-            let (ids, waits) = run_paced(5, vk::Result::TIMEOUT);
+            let (ids, waits) = run_paced(5, vk::Result::TIMEOUT, 0);
             assert_eq!(ids, vec![0, 1, 0, 2, 0, 3, 0, 4, 0, 0]);
             assert_eq!(waits, vec![1, 2, 3]);
+        }
+
+        /// A failed real present uses its id up: the next frame gets a
+        /// higher one, and no wait ever targets the failed id.
+        #[test]
+        fn pacing_failed_present_burns_its_id() {
+            // present calls: 1 gen, 2 real (id 1), 3 gen, 4 real (id 2, fails)
+            let (ids, waits) = run_paced(4, vk::Result::SUCCESS, 4);
+            assert_eq!(ids, vec![0, 1, 0, 2, 0, 3, 0, 4]);
+            assert_eq!(waits, vec![1, 3]);
         }
 
         /// An export failure after the pre-copy fd exists must close that fd
@@ -1369,7 +1408,7 @@ mod tests {
 
     #[test]
     fn pacing_off_issues_no_ids() {
-        let p = Pacing::new(false);
+        let mut p = Pacing::new(false);
         assert_eq!(p.next_id(), None);
     }
 
@@ -1380,6 +1419,16 @@ mod tests {
         assert_eq!(p.presented(1), None, "first frame has nothing to wait for");
         assert_eq!(p.next_id(), Some(2));
         assert_eq!(p.presented(2), Some(1));
+    }
+
+    #[test]
+    fn pacing_unpresented_id_is_not_reissued_nor_waited_for() {
+        let mut p = Pacing::new(true);
+        assert_eq!(p.next_id(), Some(1));
+        assert_eq!(p.presented(1), None);
+        assert_eq!(p.next_id(), Some(2), "its present fails: not presented");
+        assert_eq!(p.next_id(), Some(3), "2 is used up");
+        assert_eq!(p.presented(3), Some(1), "wait targets the last success");
     }
 
     #[test]
