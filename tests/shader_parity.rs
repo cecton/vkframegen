@@ -30,7 +30,10 @@
 //! bound catches a wrong operation; the mean bound catches a systematic
 //! offset (a half-texel shift, a swapped swizzle) that stays under the
 //! per-channel bound everywhere but moves the average far more than rounding
-//! noise does. Failures report the worst channel, where it is, and the error
+//! noise does. A case marked `filter_step` (see `Case::filter_step`) also
+//! allows one sub-texel filtering step on its float outputs, where contraction
+//! moves a computed sample coordinate across a filtering-weight boundary.
+//! Failures report the worst channel, where it is, and the error
 //! histogram, so a tolerance that turns out too tight can be told apart from
 //! a real bug.
 
@@ -92,6 +95,14 @@ struct Case {
     /// output that does not vary fails `sanity`, since comparing two
     /// constants says nothing about the shader
     flat_outputs: &'static [usize],
+    /// The shader samples at coordinates it computes, so a fused multiply-add
+    /// may move a coordinate across one of the device's sub-texel filtering
+    /// steps and the filtered value jumps by up to that step. Such a case's
+    /// float outputs get one step (`2^-subTexelPrecisionBits`, read from the
+    /// device) added to their per-channel absolute bound; the mean bound is
+    /// unchanged, so a systematic error still fails. Set only where a
+    /// mismatch has been traced to this, to keep the other bounds tight.
+    filter_step: bool,
 }
 
 /// The 26 committed shaders.
@@ -108,6 +119,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(80, 45), INTERNAL)],
         dispatch: extent(80, 45),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "alpha1",
@@ -115,6 +127,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(80, 45), INTERNAL)],
         dispatch: extent(80, 45),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "alpha2",
@@ -122,6 +135,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(80, 45), INTERNAL), (extent(80, 45), INTERNAL)],
         dispatch: extent(80, 45),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "alpha3",
@@ -129,6 +143,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(40, 22), INTERNAL), (extent(40, 22), INTERNAL)],
         dispatch: extent(40, 22),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "beta0",
@@ -136,6 +151,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL), (extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "beta1",
@@ -143,6 +159,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL), (extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "beta2",
@@ -150,6 +167,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL), (extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "beta3",
@@ -157,6 +175,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL), (extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "beta4",
@@ -171,6 +190,7 @@ const CASES: &[Case] = &[
         ],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "delta0",
@@ -182,6 +202,7 @@ const CASES: &[Case] = &[
         ],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "delta1",
@@ -189,6 +210,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL), (extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "delta2",
@@ -196,6 +218,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL), (extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "delta3",
@@ -203,6 +226,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL), (extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "delta4",
@@ -210,6 +234,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "delta5",
@@ -217,6 +242,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "delta6",
@@ -224,6 +250,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "delta7",
@@ -231,6 +258,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "delta8",
@@ -238,6 +266,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "delta9",
@@ -245,6 +274,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "gamma0",
@@ -256,6 +286,7 @@ const CASES: &[Case] = &[
         ],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "gamma1",
@@ -263,6 +294,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL), (extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "gamma2",
@@ -270,6 +302,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL), (extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "gamma3",
@@ -277,6 +310,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), INTERNAL), (extent(160, 90), INTERNAL)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "gamma4",
@@ -284,6 +318,13 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), HALF)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        // it samples t3 at coordinates computed from the flow, and under
+        // `first_iter` one fp16 channel lands ~1/256 off; the reference blob
+        // with only its `NoContraction` stripped differs identically, so it
+        // is contraction crossing a filtering-weight step, not the port.
+        // delta4 samples the same way but writes UNORM, where the integer
+        // rule absorbs it.
+        filter_step: true,
     },
     Case {
         name: "generate",
@@ -291,6 +332,7 @@ const CASES: &[Case] = &[
         storage: &[(extent(160, 90), HALF)],
         dispatch: extent(160, 90),
         flat_outputs: &[],
+        filter_step: false,
     },
     Case {
         name: "mipmaps",
@@ -310,6 +352,7 @@ const CASES: &[Case] = &[
         // a 80x45 extent (3x2 groups), not for the 160x90 output
         dispatch: extent(80, 45),
         flat_outputs: &[],
+        filter_step: false,
     },
 ];
 
@@ -491,6 +534,22 @@ impl Gpu {
 
     fn posts(&self) -> &Arc<Posts> {
         self.device.posts()
+    }
+
+    /// One sub-texel filtering step of the device, `2^-subTexelPrecisionBits`:
+    /// the granularity of the weights a linear filter blends texels with.
+    fn filter_step(&self) -> f32 {
+        let get = self
+            .device
+            .instance()
+            .posts()
+            .get_physical_device_properties
+            .expect("vkGetPhysicalDeviceProperties");
+        let mut properties = vk::PhysicalDeviceProperties::default();
+        // invariant: instance-level fn pointer, the device's own physical
+        // device, and a local out-param valid for the call
+        unsafe { get(self.device.get_physical_device(), &mut properties) };
+        (-(properties.limits.sub_texel_precision_bits as f32)).exp2()
     }
 
     fn proc<T: Copy>(&self, name: &std::ffi::CStr) -> T {
@@ -969,10 +1028,21 @@ struct Report {
     histogram: Vec<usize>,
 }
 
-/// Compare two readbacks of the same storage image.
+/// Compare two readbacks of the same storage image, at the format's
+/// tolerance.
 fn compare(want: &[u8], got: &[u8], format: vk::Format, extent: vk::Extent2D) -> Report {
+    compare_with(want, got, format, extent, tolerance(format))
+}
+
+/// `compare` at an explicit tolerance (a case may widen its format's).
+fn compare_with(
+    want: &[u8],
+    got: &[u8],
+    format: vk::Format,
+    extent: vk::Extent2D,
+    tol: Tolerance,
+) -> Report {
     let texels = (extent.width * extent.height) as usize;
-    let tol = tolerance(format);
     let mut report = Report {
         worst: 0.0,
         excess: f32::NEG_INFINITY,
@@ -1173,6 +1243,8 @@ fn check(name: &str) {
     // distinct texel values each reference output reached, over every round
     // and variant, for `sanity`
     let mut seen: Vec<HashSet<Vec<u8>>> = vec![HashSet::new(); case.storage.len()];
+    // see `Case::filter_step`; UNORM outputs keep their integer rule
+    let filter_step = case.filter_step.then(|| gpu.filter_step());
 
     for (variant, payload) in variants(has_uniform) {
         let reference_rig = Rig::new(
@@ -1212,7 +1284,13 @@ fn check(name: &str) {
                     a.chunks(bytes_per_pixel(format))
                         .map(|t| texel_key(t, format)),
                 );
-                let report = compare(a, b, format, extent);
+                let mut tol = tolerance(format);
+                if let Some(step) = filter_step
+                    && !matches!(format, vk::Format::R8_UNORM | vk::Format::R8G8B8A8_UNORM)
+                {
+                    tol.absolute += step;
+                }
+                let report = compare_with(a, b, format, extent, tol);
                 assert_report(
                     name,
                     variant,
@@ -1220,7 +1298,7 @@ fn check(name: &str) {
                     i,
                     extent,
                     &report,
-                    f64::from(tolerance(format).mean),
+                    f64::from(tol.mean),
                 );
             }
         }
