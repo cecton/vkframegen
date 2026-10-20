@@ -17,7 +17,7 @@ Pure-Rust rewrite of a reference layer trimmed to its performance-mode backend. 
 - `src/` — Rust: layer entry, hooks, fgi engine (frame-gen interface), config from env, logging, committed shaders.
 - `docs/` — design spec.
 - `benches/` — criterion benchmarks (engine, present, layer).
-- `tests/` — integration tests that need their own process (process-global state such as the environment).
+- `tests/` — integration tests that need their own process (process-global state such as the environment, or their own Vulkan device). `shader_parity` drives every committed blob and its rust-gpu build over identical inputs and compares the outputs; `common/shader_cases.rs` holds the blob reflection it shares.
 - `xtask/` — project automation (`cargo xtask <task>`, aliased in `.cargo/config.toml`), matklad cargo-xtask style; extend it instead of adding scripts.
 - `shaders/fgi/` — rust-gpu compute shader crate (`no_std`, `spirv-std`). Excluded from the workspace and only compiled for the SPIR-V target by `cargo xtask shaders`; has its own `Cargo.lock`. One module per shader (`alpha0.rs` … `mipmaps.rs`, entry point named after the shader), transpiled from the blobs by `cargo xtask transpile`; `ops.rs` holds the hand-written one-instruction helpers (GLSL.std.450 ops, `select`, `udiv`/`umod`, barrier, offset sampling) they call.
 
@@ -33,9 +33,12 @@ Safety: on FGI init failure, flip `force_2x=false` permanently for process; no r
 - Layer JSON points at absolute `library_path` (absolute needed since not system-installed).
 - `cargo xtask shaders` → `target/spirv-out/<entry>.spv`, one module per entry point of `shaders/fgi` (first run builds the rust-gpu backend, ~2 min).
 - `cargo xtask transpile` → regenerates `shaders/fgi/src/<name>.rs` from `src/shaders/<name>.spv` (rustfmt'd, deterministic; overwrites hand edits). Same per-component operations as the blob minus its `NoContraction` decorations, so drivers may fuse multiply-adds.
+- Entry point names differ by source: the committed blobs name theirs `main` (`shaders_blob::REFERENCE_ENTRY`), a rust-gpu build names it after the shader. `Pipeline::new` and `ShaderPool::get_pipeline` take the name; the pipeline cache is keyed by (shader, entry point).
 - Toolchain: a single nightly for everything, pinned in `flake.nix` to the date rust-gpu requires (`nightly-2026-08-15` for `spirv-builder` 0.11.0; its `rustc_codegen_spirv` refuses any other compiler). Bump the flake date and the `spirv-builder`/`spirv-std` versions together, never one alone.
 
 ## Testing / verification
+
+Shader parity: `cargo test --test shader_parity` builds `target/spirv-out` first (`cargo xtask shaders`) and compares each reference blob against its rust-gpu build on the same inputs, read back from the GPU; it skips itself without a device or without the rust-gpu modules. The comparison is a per-channel `absolute + relative * |value|` bound plus a mean-|error| bound, because the only intended difference is that the rust-gpu build lets the driver fuse multiply-adds (no `NoContraction`): rounding moves a stored value by about one step of the output format's mantissa (a few millionths in fp32, ~1e-3 in fp16), while a wrong coordinate, swizzle or binding moves the mean far more. A separate `comparison` module tests that machinery without a GPU, and `sanity` asserts each case actually varies its output so a comparison of constants cannot pass.
 
 Unit tests via `cargo test` (49 as of this date; the swapctx protocol tests drive `present_with` against a stub `NextDevice`, and the SPIR-V test checks every descriptor table against its blob), plus integration tests under `tests/` for code that touches process-global state; no Vulkan integration framework yet. Verify by: `x86_64-linux-gnu-gcc`-free native build of FGI for link errors, `VULKAN_SDK`-based `vulkaninfo`-style smoke: run `vkcube` with `VKFRAMEGEN=1` env and confirm no crash, chain passthrough when unset. CI: `cargo build && cargo clippy` only for now; real-device behavior verified manually by user.
 
