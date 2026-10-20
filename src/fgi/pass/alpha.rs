@@ -8,6 +8,7 @@ use crate::fgi::core::sampler::Sampler;
 use crate::fgi::core::shadermodule::ShaderModule;
 use crate::fgi::error::Result;
 use crate::fgi::pass::{EngineCtx, internal_image, unknown};
+use crate::fgi::shaders_blob::REFERENCE_ENTRY;
 use crate::fgi::utils::BarrierBuilder;
 
 /// Compute shader descriptor-type table for one alpha step, mirroring the
@@ -63,7 +64,11 @@ impl Alpha {
                 &format!("alpha{step}"),
                 alpha_shader_table(step),
             )?);
-            pipelines.push(vk.shaders.get_pipeline(device, &format!("alpha{step}"))?);
+            pipelines.push(vk.shaders.get_pipeline(
+                device,
+                &format!("alpha{step}"),
+                REFERENCE_ENTRY,
+            )?);
         }
         let sampler = vk.resources.get_sampler(
             device,

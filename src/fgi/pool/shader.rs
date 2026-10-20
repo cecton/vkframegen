@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::CStr;
 use std::sync::Mutex;
 
 use ash::vk;
@@ -15,7 +16,8 @@ use crate::fgi::shaders_blob;
 #[derive(Default)]
 pub struct ShaderPool {
     shaders: Mutex<HashMap<String, ShaderModule>>,
-    pipelines: Mutex<HashMap<String, Pipeline>>,
+    /// keyed by (shader name, entry point name)
+    pipelines: Mutex<HashMap<(String, String), Pipeline>>,
 }
 
 impl ShaderPool {
@@ -55,16 +57,27 @@ impl ShaderPool {
     }
 
     /// Retrieve a pipeline by name or create it from the matching shader.
-    pub fn get_pipeline(&self, device: &Device, name: &str) -> Result<Pipeline> {
+    ///
+    /// `entry_point` names the compute entry of that module: the reference
+    /// blobs call it `main`, a rust-gpu build calls it after the shader. It
+    /// is part of the cache key, so the same shader name may back several
+    /// entry points.
+    pub fn get_pipeline(
+        &self,
+        device: &Device,
+        name: &str,
+        entry_point: &CStr,
+    ) -> Result<Pipeline> {
+        let key = (name.to_owned(), entry_point.to_string_lossy().into_owned());
         let pipelines = lock(&self.pipelines)?;
-        if let Some(pipeline) = pipelines.get(name) {
+        if let Some(pipeline) = pipelines.get(&key) {
             return Ok(pipeline.clone());
         }
         drop(pipelines);
 
         let shader = self.get_shader(device, name, &[])?;
-        let pipeline = Pipeline::new(device, &shader)?;
-        lock(&self.pipelines)?.insert(name.to_owned(), pipeline.clone());
+        let pipeline = Pipeline::new(device, &shader, entry_point)?;
+        lock(&self.pipelines)?.insert(key, pipeline.clone());
         Ok(pipeline)
     }
 }

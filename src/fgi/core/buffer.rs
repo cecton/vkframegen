@@ -11,7 +11,6 @@ use crate::fgi::forward::need;
 #[derive(Clone)]
 pub struct Buffer {
     buffer: Handle<vk::Buffer>,
-    #[allow(dead_code)]
     memory: Handle<vk::DeviceMemory>,
     size: usize,
 }
@@ -157,6 +156,14 @@ impl Buffer {
     pub fn handle(&self) -> vk::Buffer {
         // invariant: valid while any clone of this Buffer is alive.
         unsafe { self.buffer.handle() }
+    }
+
+    /// Backing memory, for callers that map it themselves (the shader parity
+    /// tests read a result buffer back this way).
+    pub fn get_memory(&self) -> vk::DeviceMemory {
+        // invariant: valid while any clone of this Buffer is alive; `new`
+        // unmapped it, so a later `vkMapMemory` on it is legal.
+        unsafe { self.memory.handle() }
     }
 
     pub const fn get_size(&self) -> usize {

@@ -1,3 +1,9 @@
+/// Entry point name of every committed reference blob: the DXBC translation
+/// wraps its body in a `main` that calls `cs_main`, so all 26 modules share
+/// it. A rust-gpu build of the same shader names its entry after the shader
+/// instead, which is why `Pipeline::new` takes the name as a parameter.
+pub const REFERENCE_ENTRY: &std::ffi::CStr = c"main";
+
 pub const MIPMAPS: &[u8] = include_bytes!("../shaders/mipmaps.spv");
 pub const ALPHA: [&[u8]; 4] = [
     include_bytes!("../shaders/alpha0.spv"),

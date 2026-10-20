@@ -1,6 +1,8 @@
 use ash::vk;
 use ash::vk::Handle as _;
 
+use std::ffi::CStr;
+
 use crate::fgi::core::{handle, Handle};
 use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
@@ -9,8 +11,12 @@ use crate::fgi::core::shadermodule::ShaderModule;
 use crate::fgi::forward::need;
 
 /// Compute pipeline wrapper, C++-reference mirror: one set layout
-/// (from the shader), compute stage entry `"main"`, `bind` on a command
-/// buffer.
+/// (from the shader), one compute stage entry point of that module, `bind`
+/// on a command buffer.
+///
+/// The entry point is a parameter because the two shader sources name theirs
+/// differently: the reference blobs call it `main`, the rust-gpu builds call
+/// it after the shader (`alpha0`, `mipmaps`, …).
 #[derive(Clone)]
 pub struct Pipeline {
     pipeline: Handle<vk::Pipeline>,
@@ -18,7 +24,7 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    pub fn new(device: &Device, shader: &ShaderModule) -> Result<Self> {
+    pub fn new(device: &Device, shader: &ShaderModule, entry_point: &CStr) -> Result<Self> {
         let posts = device.posts();
         let create_pipeline_layout = need(
             posts,
@@ -56,7 +62,7 @@ impl Pipeline {
         let stage_info = vk::PipelineShaderStageCreateInfo {
             stage: vk::ShaderStageFlags::COMPUTE,
             module: shader.handle(),
-            p_name: c"main".as_ptr(),
+            p_name: entry_point.as_ptr(),
             ..Default::default()
         };
         let pipeline_info = vk::ComputePipelineCreateInfo {
