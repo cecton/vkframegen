@@ -55,9 +55,12 @@ pub fn pre_copy_waits(
 /// presents cannot stall the game for long.
 pub const PACING_TIMEOUT_NS: u64 = 100_000_000;
 
-/// Consecutive timed-out pacing waits after which pacing is turned off for
-/// the swapchain: the WSI does not report presents, and every frame would
-/// otherwise lose the whole timeout.
+/// Consecutive timed-out pacing waits, with no wait ever succeeded on the
+/// swapchain, after which pacing is turned off for it: the WSI does not
+/// report presents, and every frame would otherwise lose the whole timeout.
+/// Once a wait has succeeded the WSI is known to report them, so a timeout
+/// is a GPU hitch (a loading screen, shader compilation) and only moves on
+/// to the next frame.
 pub const PACING_MAX_TIMEOUTS: u32 = 3;
 
 /// Present pacing state of one swapchain. Every real frame is presented
@@ -77,6 +80,8 @@ pub struct Pacing {
     /// worth waiting for
     last_presented: u64,
     timeouts: u32,
+    /// a wait has succeeded on this swapchain: the WSI reports presents
+    seen_success: bool,
 }
 
 impl Pacing {
@@ -110,15 +115,16 @@ impl Pacing {
         (prev != 0).then_some(prev)
     }
 
-    /// Accounts the result of a wait. Turns pacing off for good on an error
-    /// or after [`PACING_MAX_TIMEOUTS`] consecutive timeouts, and then
-    /// returns the reason.
+    /// Accounts the result of a wait. Turns pacing off for good on an error,
+    /// or after [`PACING_MAX_TIMEOUTS`] consecutive timeouts while no wait
+    /// has ever succeeded, and then returns the reason.
     pub fn waited(&mut self, res: vk::Result) -> Option<String> {
         match res {
             vk::Result::SUCCESS | vk::Result::SUBOPTIMAL_KHR => {
-                self.timeouts = 0;
+                self.seen_success = true;
                 None
             }
+            vk::Result::TIMEOUT if self.seen_success => None,
             vk::Result::TIMEOUT => {
                 self.timeouts += 1;
                 (self.timeouts >= PACING_MAX_TIMEOUTS).then(|| {
@@ -1432,18 +1438,29 @@ mod tests {
     }
 
     #[test]
-    fn pacing_success_resets_timeouts() {
+    fn pacing_timeouts_before_any_success_turn_it_off() {
         let mut p = Pacing::new(true);
-        for _ in 0..PACING_MAX_TIMEOUTS - 1 {
-            assert_eq!(p.waited(vk::Result::TIMEOUT), None);
-        }
-        assert_eq!(p.waited(vk::Result::SUBOPTIMAL_KHR), None);
         for _ in 0..PACING_MAX_TIMEOUTS - 1 {
             assert_eq!(p.waited(vk::Result::TIMEOUT), None);
         }
         assert!(p.enabled());
         assert!(p.waited(vk::Result::TIMEOUT).is_some());
         assert!(!p.enabled());
+    }
+
+    #[test]
+    fn pacing_timeouts_after_a_success_never_turn_it_off() {
+        let mut p = Pacing::new(true);
+        for _ in 0..PACING_MAX_TIMEOUTS - 1 {
+            assert_eq!(p.waited(vk::Result::TIMEOUT), None);
+        }
+        assert_eq!(p.waited(vk::Result::SUBOPTIMAL_KHR), None);
+        for _ in 0..PACING_MAX_TIMEOUTS * 4 {
+            assert_eq!(p.waited(vk::Result::TIMEOUT), None, "a hitch");
+        }
+        assert!(p.enabled());
+        assert!(p.waited(vk::Result::ERROR_SURFACE_LOST_KHR).is_some());
+        assert!(!p.enabled(), "errors still turn it off");
     }
 
     #[test]
