@@ -50,6 +50,80 @@ pub fn pre_copy_waits(
     waits
 }
 
+/// Upper bound of one pacing wait: long enough for a frame at any playable
+/// rate to reach the screen, short enough that a WSI which stops reporting
+/// presents cannot stall the game for long.
+pub const PACING_TIMEOUT_NS: u64 = 100_000_000;
+
+/// Consecutive timed-out pacing waits after which pacing is turned off for
+/// the swapchain: the WSI does not report presents, and every frame would
+/// otherwise lose the whole timeout.
+pub const PACING_MAX_TIMEOUTS: u32 = 3;
+
+/// Present pacing state of one swapchain. Every real frame is presented
+/// with an increasing present id, and the present returns to the game only
+/// once the previous real frame has reached the screen
+/// (`vkWaitForPresentKHR`). Under FIFO the game is then held back before it
+/// reads input for the next frame, rather than queueing finished frames in
+/// the swapchain, which keeps input latency low at any refresh rate. The
+/// generated frames carry no id.
+#[derive(Debug, Default)]
+pub struct Pacing {
+    enabled: bool,
+    last_id: u64,
+    timeouts: u32,
+}
+
+impl Pacing {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..Self::default()
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Present id for the next real frame, `None` when pacing is off.
+    pub fn next_id(&self) -> Option<u64> {
+        self.enabled.then_some(self.last_id + 1)
+    }
+
+    /// Records that the real frame carrying `id` was presented; returns the
+    /// id of the previous real frame, the one to wait for (none on the
+    /// first frame).
+    pub fn presented(&mut self, id: u64) -> Option<u64> {
+        let prev = self.last_id;
+        self.last_id = id;
+        (prev != 0).then_some(prev)
+    }
+
+    /// Accounts the result of a wait. Turns pacing off for good on an error
+    /// or after [`PACING_MAX_TIMEOUTS`] consecutive timeouts, and then
+    /// returns the reason.
+    pub fn waited(&mut self, res: vk::Result) -> Option<String> {
+        match res {
+            vk::Result::SUCCESS | vk::Result::SUBOPTIMAL_KHR => {
+                self.timeouts = 0;
+                None
+            }
+            vk::Result::TIMEOUT => {
+                self.timeouts += 1;
+                (self.timeouts >= PACING_MAX_TIMEOUTS).then(|| {
+                    self.enabled = false;
+                    format!("{} consecutive waits timed out", self.timeouts)
+                })
+            }
+            other => {
+                self.enabled = false;
+                Some(format!("wait failed: {other:?}"))
+            }
+        }
+    }
+}
+
 /// Vulkan result accepted for swapchain acquire/present operations.
 pub fn swap_ok(res: vk::Result) -> Result<()> {
     if res == vk::Result::SUCCESS || res == vk::Result::SUBOPTIMAL_KHR {
@@ -142,6 +216,7 @@ pub struct SwapState {
     out_n: Vec<mini::Image>,
     ctx_id: i32,
     frame_idx: AtomicU64,
+    pacing: Pacing,
     pass_infos: [PassInfo; SLOT_COUNT],
     // declared AFTER pass_infos on purpose: Rust drops fields in declaration
     // order, and the PassInfo command buffers must be freed while the pool is
@@ -261,6 +336,11 @@ impl SwapState {
         let pass_infos = std::array::from_fn(|_| PassInfo::new_with_outs(X2_OUTS));
 
         log_info!("swapctx: created engine context id {ctx_id}");
+        let pacing = Pacing::new(dev.pacing && next.wait_for_present.is_some());
+        log_info!(
+            "swapctx: present pacing {}",
+            if pacing.enabled() { "on" } else { "off" }
+        );
         Ok(Arc::new(Mutex::new(SwapState {
             dev,
             swapchain,
@@ -271,6 +351,7 @@ impl SwapState {
             out_n,
             ctx_id,
             frame_idx: AtomicU64::new(0),
+            pacing,
             pass_infos,
             cmd_pool,
         })))
@@ -568,10 +649,16 @@ impl SwapState {
         )?;
         let wait_semaphores = [last_prev_post_copy_semaphore];
         let present_indices = [present_idx];
-        let present_info = vk::PresentInfoKHR::default()
+        let pacing_id = self.pacing.next_id();
+        let present_ids = [pacing_id.unwrap_or(0)];
+        let mut present_id_info = vk::PresentIdKHR::default().present_ids(&present_ids);
+        let mut present_info = vk::PresentInfoKHR::default()
             .wait_semaphores(&wait_semaphores)
             .swapchains(std::slice::from_ref(&swapchain))
             .image_indices(&present_indices);
+        if pacing_id.is_some() {
+            present_info = present_info.push_next(&mut present_id_info);
+        }
         let Some(queue_present) = next.queue_present else {
             if rate_limit("swapctx.no_present_fn_final", 5) {
                 log_error!("swapctx: no chain vkQueuePresentKHR (final present)");
@@ -582,8 +669,9 @@ impl SwapState {
             ));
         };
         log_debug!(
-            "swapctx: present real frame_idx={frame_idx} image_idx={present_idx} waits={}",
-            wait_semaphores.len()
+            "swapctx: present real frame_idx={frame_idx} image_idx={present_idx} waits={} present_id={}",
+            wait_semaphores.len(),
+            present_ids[0]
         );
         let res = unsafe { queue_present(queue, &present_info) };
         if res != vk::Result::SUCCESS && res != vk::Result::SUBOPTIMAL_KHR {
@@ -598,7 +686,32 @@ impl SwapState {
             "swapctx: present ok res={res:?} next frame_idx={}",
             frame_idx + 1
         );
+        if let Some(id) = pacing_id {
+            self.pace(id);
+        }
         Ok(res)
+    }
+
+    /// Present pacing (see [`Pacing`]): after the real frame `id` was
+    /// presented, wait until the previous real frame is on screen. Never
+    /// fails the present: a failing wait turns pacing off for this
+    /// swapchain instead.
+    fn pace(&mut self, id: u64) {
+        let Some(prev) = self.pacing.presented(id) else {
+            return;
+        };
+        let Some(wait_for_present) = self.dev.next.wait_for_present else {
+            return;
+        };
+        let res =
+            unsafe { wait_for_present(self.dev.device, self.swapchain, prev, PACING_TIMEOUT_NS) };
+        log_debug!("swapctx: pacing waited for present_id={prev}: {res:?}");
+        if let Some(why) = self.pacing.waited(res) {
+            log_warn!(
+                "swapctx: present pacing off for swapchain {:#x}: {why}",
+                self.swapchain.as_raw()
+            );
+        }
     }
 }
 
@@ -650,6 +763,14 @@ mod tests {
             static MEM_EXPORTED: RefCell<usize> = const { RefCell::new(0) };
             /// fail the n-th vkGetMemoryFdKHR call (1-based; 0 = never)
             static FAIL_MEM_FD_AT: RefCell<usize> = const { RefCell::new(0) };
+            /// decode present pNext chains (only for tests passing a valid
+            /// app pNext; the others pass a dangling one)
+            static DECODE_PNEXT: RefCell<bool> = const { RefCell::new(false) };
+            /// present id of every present, 0 when it carries none
+            static PRESENT_IDS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+            /// present id of every vkWaitForPresentKHR call
+            static WAITS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+            static WAIT_RESULT: RefCell<vk::Result> = const { RefCell::new(vk::Result::SUCCESS) };
         }
 
         fn record(ev: Ev) {
@@ -829,12 +950,34 @@ mod tests {
             p: *const vk::PresentInfoKHR<'_>,
         ) -> vk::Result {
             let p = unsafe { &*p };
+            if DECODE_PNEXT.with(|d| *d.borrow()) {
+                let mut id = 0;
+                let mut node = p.p_next.cast::<vk::BaseInStructure>();
+                while !node.is_null() {
+                    let cur = unsafe { &*node };
+                    if cur.s_type == vk::StructureType::PRESENT_ID_KHR {
+                        id = unsafe { *(*node.cast::<vk::PresentIdKHR>()).p_present_ids };
+                    }
+                    node = cur.p_next;
+                }
+                PRESENT_IDS.with(|v| v.borrow_mut().push(id));
+            }
             record(Ev::Present {
                 waits: raws(p.p_wait_semaphores, p.wait_semaphore_count),
                 image: unsafe { *p.p_image_indices },
                 app_pnext: !p.p_next.is_null(),
             });
             vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn wait_for_present(
+            _: vk::Device,
+            _: vk::SwapchainKHR,
+            id: u64,
+            timeout: u64,
+        ) -> vk::Result {
+            assert_eq!(timeout, PACING_TIMEOUT_NS);
+            WAITS.with(|w| w.borrow_mut().push(id));
+            WAIT_RESULT.with(|r| *r.borrow())
         }
         unsafe extern "system" fn create_pool(
             _: vk::Device,
@@ -951,6 +1094,7 @@ mod tests {
                 graphics_queue: vk::Queue::from_raw(3),
                 graphics_family: 0,
                 pd_mem_props,
+                pacing: false,
             }
         }
 
@@ -990,6 +1134,7 @@ mod tests {
                 out_n: vec![image()],
                 ctx_id: 7,
                 frame_idx: AtomicU64::new(0),
+                pacing: Pacing::default(),
                 pass_infos: std::array::from_fn(|_| PassInfo::new_with_outs(X2_OUTS)),
                 cmd_pool: unsafe { mini::CommandPool::new(dev.next, dev.device, 0) }.unwrap(),
             }
@@ -1097,6 +1242,50 @@ mod tests {
             assert_eq!(st.frame_idx(), u64::from(SLOT_COUNT as u32 + 2));
         }
 
+        /// Runs `frames` frames with pacing on and returns the present ids
+        /// (generated, real, generated, ...) and the waited ids.
+        fn run_paced(frames: u32, wait_result: vk::Result) -> (Vec<u64>, Vec<u64>) {
+            let mut st = stub_state();
+            st.dev.next.wait_for_present = Some(wait_for_present);
+            st.pacing = Pacing::new(true);
+            DECODE_PNEXT.with(|d| *d.borrow_mut() = true);
+            WAIT_RESULT.with(|r| *r.borrow_mut() = wait_result);
+            for f in 0..frames {
+                let res = unsafe {
+                    st.present_with(
+                        std::ptr::null(),
+                        vk::Queue::from_raw(3),
+                        &[vk::Semaphore::from_raw(GAME_SEM)],
+                        f % SWAP_IMAGES,
+                        stub_engine,
+                    )
+                };
+                assert_eq!(res.unwrap(), vk::Result::SUCCESS);
+            }
+            (
+                PRESENT_IDS.with(|v| v.borrow().clone()),
+                WAITS.with(|w| w.borrow().clone()),
+            )
+        }
+
+        /// Pacing: only real frames carry an id, increasing from 1, and each
+        /// present waits for the previous real frame.
+        #[test]
+        fn pacing_ids_real_frames_and_waits_for_previous() {
+            let (ids, waits) = run_paced(4, vk::Result::SUCCESS);
+            assert_eq!(ids, vec![0, 1, 0, 2, 0, 3, 0, 4]);
+            assert_eq!(waits, vec![1, 2, 3]);
+        }
+
+        /// A WSI that never reports presents turns pacing off after
+        /// PACING_MAX_TIMEOUTS waits; the presents themselves still succeed.
+        #[test]
+        fn pacing_turns_off_after_consecutive_timeouts() {
+            let (ids, waits) = run_paced(5, vk::Result::TIMEOUT);
+            assert_eq!(ids, vec![0, 1, 0, 2, 0, 3, 0, 4, 0, 0]);
+            assert_eq!(waits, vec![1, 2, 3]);
+        }
+
         /// An export failure after the pre-copy fd exists must close that fd
         /// (no engine import ever happens) and must not advance the frame.
         #[test]
@@ -1176,6 +1365,43 @@ mod tests {
             );
             assert_eq!(open_marked(), 0, "exported image fd still open after error");
         }
+    }
+
+    #[test]
+    fn pacing_off_issues_no_ids() {
+        let p = Pacing::new(false);
+        assert_eq!(p.next_id(), None);
+    }
+
+    #[test]
+    fn pacing_waits_for_previous_real_frame() {
+        let mut p = Pacing::new(true);
+        assert_eq!(p.next_id(), Some(1));
+        assert_eq!(p.presented(1), None, "first frame has nothing to wait for");
+        assert_eq!(p.next_id(), Some(2));
+        assert_eq!(p.presented(2), Some(1));
+    }
+
+    #[test]
+    fn pacing_success_resets_timeouts() {
+        let mut p = Pacing::new(true);
+        for _ in 0..PACING_MAX_TIMEOUTS - 1 {
+            assert_eq!(p.waited(vk::Result::TIMEOUT), None);
+        }
+        assert_eq!(p.waited(vk::Result::SUBOPTIMAL_KHR), None);
+        for _ in 0..PACING_MAX_TIMEOUTS - 1 {
+            assert_eq!(p.waited(vk::Result::TIMEOUT), None);
+        }
+        assert!(p.enabled());
+        assert!(p.waited(vk::Result::TIMEOUT).is_some());
+        assert!(!p.enabled());
+    }
+
+    #[test]
+    fn pacing_error_turns_it_off() {
+        let mut p = Pacing::new(true);
+        assert!(p.waited(vk::Result::ERROR_OUT_OF_DATE_KHR).is_some());
+        assert_eq!(p.next_id(), None);
     }
 
     #[test]

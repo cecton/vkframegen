@@ -35,6 +35,14 @@ type PfnGetPdSurfaceCaps = unsafe extern "system" fn(
     vk::SurfaceKHR,
     *mut vk::SurfaceCapabilitiesKHR,
 ) -> vk::Result;
+type PfnEnumDeviceExts = unsafe extern "system" fn(
+    vk::PhysicalDevice,
+    *const std::ffi::c_char,
+    *mut u32,
+    *mut vk::ExtensionProperties,
+) -> vk::Result;
+type PfnGetPdFeatures2 =
+    unsafe extern "system" fn(vk::PhysicalDevice, *mut vk::PhysicalDeviceFeatures2<'_>);
 type PfnGipa =
     unsafe extern "system" fn(vk::Instance, *const std::ffi::c_char) -> *const std::ffi::c_void;
 
@@ -42,6 +50,8 @@ static GLOBAL_PD_QUEUE_PROPS: OnceLock<usize> = OnceLock::new();
 static GLOBAL_PD_PROPS: OnceLock<usize> = OnceLock::new();
 static GLOBAL_PD_MEM_PROPS: OnceLock<usize> = OnceLock::new();
 static GLOBAL_PD_SURFACE_CAPS: OnceLock<usize> = OnceLock::new();
+static GLOBAL_PD_ENUM_DEVICE_EXTS: OnceLock<usize> = OnceLock::new();
+static GLOBAL_PD_FEATURES2: OnceLock<usize> = OnceLock::new();
 
 fn resolve_gipa<T: Copy>(gipa: PfnGipa, instance: vk::Instance, name: &str) -> Option<T> {
     let cname = CString::new(name).ok()?;
@@ -97,6 +107,68 @@ pub unsafe fn capture_pd_fns(gipa_addr: usize, instance: vk::Instance) {
     ) {
         let _ = GLOBAL_PD_SURFACE_CAPS.set(f as usize);
     }
+    if let Some(f) =
+        resolve_gipa::<PfnEnumDeviceExts>(gipa, instance, "vkEnumerateDeviceExtensionProperties")
+    {
+        let _ = GLOBAL_PD_ENUM_DEVICE_EXTS.set(f as usize);
+    }
+    if let Some(f) =
+        resolve_gipa::<PfnGetPdFeatures2>(gipa, instance, "vkGetPhysicalDeviceFeatures2").or_else(
+            || resolve_gipa::<PfnGetPdFeatures2>(gipa, instance, "vkGetPhysicalDeviceFeatures2KHR"),
+        )
+    {
+        let _ = GLOBAL_PD_FEATURES2.set(f as usize);
+    }
+}
+
+/// Device extensions present pacing needs (`VK_KHR_present_wait` requires
+/// `VK_KHR_present_id`).
+pub const PACING_EXTS: [&std::ffi::CStr; 2] = [c"VK_KHR_present_id", c"VK_KHR_present_wait"];
+
+/// Whether the device below us supports present pacing: both
+/// [`PACING_EXTS`] advertised, and the `presentId` and `presentWait`
+/// features reported. `false` whenever the chain cannot answer.
+pub fn pacing_supported(pd: vk::PhysicalDevice) -> bool {
+    let (Some(enum_exts), Some(features2)) = (
+        resolve_global::<PfnEnumDeviceExts>(&GLOBAL_PD_ENUM_DEVICE_EXTS),
+        resolve_global::<PfnGetPdFeatures2>(&GLOBAL_PD_FEATURES2),
+    ) else {
+        log_debug!("devctx: pacing: extension/feature queries not captured");
+        return false;
+    };
+    let mut count: u32 = 0;
+    let res = unsafe { enum_exts(pd, std::ptr::null(), &mut count, std::ptr::null_mut()) };
+    if res != vk::Result::SUCCESS {
+        log_debug!("devctx: pacing: extension count query failed: {res:?}");
+        return false;
+    }
+    let mut props = vec![vk::ExtensionProperties::default(); count as usize];
+    let res = unsafe { enum_exts(pd, std::ptr::null(), &mut count, props.as_mut_ptr()) };
+    if res != vk::Result::SUCCESS && res != vk::Result::INCOMPLETE {
+        log_debug!("devctx: pacing: extension query failed: {res:?}");
+        return false;
+    }
+    props.truncate(count as usize);
+    let advertised = |name: &std::ffi::CStr| {
+        props
+            .iter()
+            .any(|p| p.extension_name_as_c_str().is_ok_and(|n| n == name))
+    };
+    if !PACING_EXTS.iter().all(|n| advertised(n)) {
+        log_debug!("devctx: pacing: present_id/present_wait not advertised");
+        return false;
+    }
+    let mut present_id = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+    let mut present_wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
+    let mut features = vk::PhysicalDeviceFeatures2::default()
+        .push_next(&mut present_id)
+        .push_next(&mut present_wait);
+    unsafe { features2(pd, &mut features) };
+    let supported = present_id.present_id == vk::TRUE && present_wait.present_wait == vk::TRUE;
+    if !supported {
+        log_debug!("devctx: pacing: presentId/presentWait features not reported");
+    }
+    supported
 }
 
 /// Max swapchain image count for a surface, resolved through the captured
@@ -203,6 +275,7 @@ pub unsafe fn build_dev_ctx(
     device: vk::Device,
     physical_device: vk::PhysicalDevice,
     info: &vk::DeviceCreateInfo<'_>,
+    pacing: bool,
 ) -> Result<DevCtx> {
     log_debug!("devctx: building for device {:#x}", device.as_raw());
     let raw = device.as_raw() as isize;
@@ -223,7 +296,10 @@ pub unsafe fn build_dev_ctx(
             "captured next-device table has no GPA",
         ));
     };
-    let next = NextDevice::resolve_all(device, gpa);
+    let mut next = NextDevice::resolve_all(device, gpa);
+    if pacing {
+        next.resolve_pacing(device, gpa);
+    }
     // latch the chain present for queue-domain passthrough paths
     crate::hooks::set_chain_queue_present(next.queue_present);
 
@@ -280,6 +356,7 @@ pub unsafe fn build_dev_ctx(
         graphics_queue: queue,
         graphics_family,
         pd_mem_props: mem_props,
+        pacing,
     };
     insert_dev_ctx(raw, dev_ctx);
     log_info!("devctx: device {raw:#x} built (family {graphics_family})");

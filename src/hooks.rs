@@ -247,6 +247,8 @@ pub struct NextDevice {
         Option<unsafe extern "system" fn(vk::Device, *const AllocationCallbacks<'_>)>,
     pub set_device_loader_data:
         Option<unsafe extern "system" fn(vk::Device, *mut std::ffi::c_void) -> vk::Result>,
+    pub wait_for_present:
+        Option<unsafe extern "system" fn(vk::Device, vk::SwapchainKHR, u64, u64) -> vk::Result>,
 }
 
 impl NextDevice {
@@ -281,6 +283,7 @@ impl NextDevice {
             device_wait_idle: None,
             destroy_device: None,
             set_device_loader_data: None,
+            wait_for_present: None,
         }
     }
 }
@@ -295,6 +298,9 @@ pub struct DevCtx {
     /// frozen physical-device memory properties (instance-level query, snapshotted
     /// at device-create time); used by the mini image allocator
     pub pd_mem_props: vk::PhysicalDeviceMemoryProperties,
+    /// `VK_KHR_present_id`/`present_wait` and their features were enabled
+    /// on this device by the layer, so its swapchains can pace presents
+    pub pacing: bool,
 }
 
 impl std::fmt::Debug for DevCtx {
@@ -303,7 +309,8 @@ impl std::fmt::Debug for DevCtx {
         ds.field("device_raw", &self.device.as_raw())
             .field("physical_device_raw", &self.physical_device.as_raw())
             .field("graphics_family", &self.graphics_family)
-            .field("graphics_queue_raw", &self.graphics_queue.as_raw());
+            .field("graphics_queue_raw", &self.graphics_queue.as_raw())
+            .field("pacing", &self.pacing);
         ds.finish()
     }
 }
@@ -342,6 +349,7 @@ impl std::fmt::Debug for NextDevice {
                 "set_device_loader_data",
                 self.set_device_loader_data.is_some(),
             ),
+            ("wait_for_present", self.wait_for_present.is_some()),
         ];
         f.debug_struct("NextDevice")
             .field("resolved", &fields)
@@ -459,6 +467,13 @@ impl NextDevice {
             f! { set_device_loader_data, "vkSetDeviceLoaderData" }
         }
         next
+    }
+
+    /// Resolve the present pacing entry point. Only for a device that
+    /// enabled `VK_KHR_present_wait`: elsewhere it is legitimately absent,
+    /// and the lookup would warn about it.
+    pub fn resolve_pacing(&mut self, device: vk::Device, gpa: PfnGdpa) {
+        self.wait_for_present = resolve_device_fn(gpa, device, "vkWaitForPresentKHR");
     }
 }
 
@@ -1017,6 +1032,59 @@ fn add_extensions(
     exts
 }
 
+/// Whether an enabled-extension list names `name`.
+fn has_extension(src: *const *const c_char, count: u32, name: &CStr) -> bool {
+    if src.is_null() || count == 0 {
+        return false;
+    }
+    unsafe { std::slice::from_raw_parts(src, count as usize) }
+        .iter()
+        .any(|&e| unsafe { CStr::from_ptr(e) } == name)
+}
+
+/// Whether a pNext chain holds a structure of type `s_type`.
+fn chain_has(p_next: *const std::ffi::c_void, s_type: vk::StructureType) -> bool {
+    let mut node = p_next.cast::<BaseInStructure>();
+    while !node.is_null() {
+        let cur = unsafe { &*node };
+        if cur.s_type == s_type {
+            return true;
+        }
+        node = cur.p_next;
+    }
+    false
+}
+
+/// Whether the layer may enable present pacing on a device the app is
+/// creating: the app presents (`VK_KHR_swapchain`), does not use present ids
+/// itself (its ids and ours would share each swapchain's increasing
+/// sequence), and the device supports it.
+fn want_pacing(physical_device: vk::PhysicalDevice, info: &vk::DeviceCreateInfo<'_>) -> bool {
+    let (names, count) = (
+        info.pp_enabled_extension_names,
+        info.enabled_extension_count,
+    );
+    if !has_extension(names, count, c"VK_KHR_swapchain") {
+        return false;
+    }
+    let app_uses_present_ids = crate::devctx::PACING_EXTS
+        .iter()
+        .any(|n| has_extension(names, count, n))
+        || chain_has(
+            info.p_next,
+            vk::StructureType::PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
+        )
+        || chain_has(
+            info.p_next,
+            vk::StructureType::PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR,
+        );
+    if app_uses_present_ids {
+        log_info!("vkCreateDevice: app uses present ids itself; no present pacing");
+        return false;
+    }
+    crate::devctx::pacing_supported(physical_device)
+}
+
 pub fn capture_instance_link(info: &vk::InstanceCreateInfo<'_>) -> Option<NextInstance> {
     let mut p = info.p_next.cast::<BaseInStructure>();
     while !p.is_null() {
@@ -1295,31 +1363,60 @@ fn hook_vkCreateDevice_body(
         }
     };
     let enabled = layer::read().enabled;
+    let mut pacing = enabled && !env_disabled() && want_pacing(physical_device, info);
 
     // Active path: request the device extensions the engine needs (reference
-    // `myvkCreateDevicePre`), deduplicated against the app's list. Inert:
-    // forward the app's create info untouched.
-    let ext_buf: Vec<*const c_char>;
+    // `myvkCreateDevicePre`), deduplicated against the app's list, plus the
+    // present pacing extensions and features when `pacing`. Inert: forward
+    // the app's create info untouched.
+    let mut ext_buf: Vec<*const c_char> = Vec::new();
+    let mut pacing_wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
+    let mut pacing_id = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
     let mut modified_info: vk::DeviceCreateInfo<'_> = unsafe { *p_create_info };
-    let info_to_use: *const vk::DeviceCreateInfo<'_> = if enabled {
+    let mut build_info = |pacing: bool| {
+        let mut required = DEVICE_EXTS.to_vec();
+        if pacing {
+            required.extend(crate::devctx::PACING_EXTS.iter().map(|n| n.as_ptr()));
+        }
         ext_buf = add_extensions(
             info.pp_enabled_extension_names,
             info.enabled_extension_count,
-            DEVICE_EXTS,
+            &required,
         );
-        let before = modified_info.enabled_extension_count;
+        modified_info = unsafe { *p_create_info };
         modified_info.enabled_extension_count = ext_buf.len() as u32;
         modified_info.pp_enabled_extension_names = ext_buf.as_ptr();
-        let added = ext_buf.len() as u32 - before;
+        if pacing {
+            // prepend the feature structs (`want_pacing` checked the app
+            // chains neither, so no sType appears twice)
+            pacing_wait.p_next = info.p_next.cast_mut();
+            pacing_id.p_next = (&raw mut pacing_wait).cast();
+            modified_info.p_next = (&raw const pacing_id).cast();
+        }
+        let added = ext_buf.len() as u32 - info.enabled_extension_count;
         if added > 0 {
             log_info!("vkCreateDevice: added {added} device extension(s)");
         }
-        &modified_info
+        &raw const modified_info
+    };
+    let info_to_use: *const vk::DeviceCreateInfo<'_> = if enabled {
+        build_info(pacing)
     } else {
         p_create_info
     };
 
-    let res = unsafe { create_next(physical_device, info_to_use, p_allocator, p_device) };
+    let mut res = unsafe { create_next(physical_device, info_to_use, p_allocator, p_device) };
+    if pacing
+        && (res == vk::Result::ERROR_EXTENSION_NOT_PRESENT
+            || res == vk::Result::ERROR_FEATURE_NOT_PRESENT)
+    {
+        log_warn!(
+            "vkCreateDevice: creation with present pacing failed ({res:?}); retrying without"
+        );
+        pacing = false;
+        let retry_info = build_info(false);
+        res = unsafe { create_next(physical_device, retry_info, p_allocator, p_device) };
+    }
     if res == vk::Result::ERROR_EXTENSION_NOT_PRESENT {
         log_error!(
             "vkCreateDevice: required Vulkan device extensions are not present; \
@@ -1341,7 +1438,12 @@ fn hook_vkCreateDevice_body(
         }
         if enabled && !env_disabled() {
             let device = unsafe { *p_device };
-            if unsafe { crate::devctx::build_dev_ctx(device, physical_device, info) }.is_err() {
+            if pacing {
+                log_info!("vkCreateDevice: present pacing enabled for {raw:#x}");
+            }
+            if unsafe { crate::devctx::build_dev_ctx(device, physical_device, info, pacing) }
+                .is_err()
+            {
                 log_error!(
                     "vkCreateDevice: devctx build failed for {raw:#x}; no framegen on this device"
                 );

@@ -1,6 +1,6 @@
 # vkframegen
 
-Rust Vulkan implicit layer. ONLY x2 frame generation (performance-mode semantics). No overlays, no scaling, no caps.
+Rust Vulkan implicit layer. ONLY x2 frame generation (performance-mode semantics), with present pacing. No overlays, no scaling.
 
 ## Activation
 
@@ -20,6 +20,10 @@ Pure-Rust rewrite of a reference layer trimmed to its performance-mode backend. 
 - `tests/` — integration tests that need their own process (process-global state such as the environment, or their own Vulkan device). `fixtures/shaders/` holds the reference blobs, kept unchanged; `shader_parity` drives each of them and the module that ships over identical inputs and compares the outputs; `common/shader_cases.rs` holds the blob reflection it shares, `common/require_gpu.rs` the skip handling of the GPU tests; `engine_throughput` guards the engine's frame time.
 - `xtask/` — project automation (`cargo xtask <task>`, aliased in `.cargo/config.toml`), matklad cargo-xtask style; extend it instead of adding scripts.
 - `shaders/fgi/` — rust-gpu compute shader crate (`no_std`, `spirv-std`). Excluded from the workspace and only compiled for the SPIR-V target by `cargo xtask shaders`; has its own `Cargo.lock`. One module per shader (`alpha0.rs` … `mipmaps.rs`, entry point named after the shader), transpiled from the blobs by `cargo xtask transpile`; `ops.rs` holds the hand-written one-instruction helpers (GLSL.std.450 ops, `select`, `udiv`/`umod`, barrier, offset sampling) they call.
+
+## Present pacing
+
+The layer's frame limiter. On a device whose app enables `VK_KHR_swapchain`, does not use present ids itself, and that supports `VK_KHR_present_id` + `VK_KHR_present_wait` (extensions and `presentId`/`presentWait` features), the active `vkCreateDevice` also enables those (a creation that then fails with `EXTENSION_NOT_PRESENT` or `FEATURE_NOT_PRESENT` is retried without them). Each swapchain then presents every real frame with an increasing present id (generated frames carry none) and, after the real present, waits with `vkWaitForPresentKHR` for the previous real frame to reach the screen before returning to the game. Under FIFO this holds the game back before it reads input instead of queueing finished frames, so latency stays low at any refresh rate with no setting. The wait is bounded (100 ms); pacing turns itself off for the swapchain after 3 consecutive timeouts or any wait error, and never fails the present. Log: `swapctx: present pacing on|off` per swapchain, `pacing waited for present_id=N` per frame at debug.
 
 ## Debugging
 
@@ -45,7 +49,7 @@ GPU skips: `shader_parity` and `engine_throughput` skip themselves, reported as 
 
 Engine throughput: `cargo test --test engine_throughput` generates 200 back-to-back 1080p frames through the real engine and fails when the mean exceeds a fixed 560 µs ceiling (reference on an RX 6900 XT: ~440 µs with the rust-gpu shaders, ~484 µs with the original `NoContraction` blobs). It is an absolute bound rather than a baseline comparison, so it only catches regressions of roughly 25% or more (a dispatch size that grew, a cache that stopped hitting, a pass that runs twice); losing the fused multiply-adds (~10%) is below its resolution. The mean is wall-clock: do not run it alongside other GPU work (a game, `cargo bench` in another terminal). It needs a GPU and skips itself without one.
 
-Unit tests via `cargo test` (51 as of this date; the swapctx protocol tests drive `present_with` against a stub `NextDevice`, and the SPIR-V tests check every descriptor table and entry point name against its module), plus integration tests under `tests/` for code that touches process-global state; no Vulkan integration framework yet. Verify by: `x86_64-linux-gnu-gcc`-free native build of FGI for link errors, `VULKAN_SDK`-based `vulkaninfo`-style smoke: run `vkcube` with `VKFRAMEGEN=1` env and confirm no crash, chain passthrough when unset. There is no CI: checks run locally, and real-device behavior is verified manually by user.
+Unit tests via `cargo test` (57 as of this date; the swapctx protocol tests drive `present_with` against a stub `NextDevice`, and the SPIR-V tests check every descriptor table and entry point name against its module), plus integration tests under `tests/` for code that touches process-global state; no Vulkan integration framework yet. Verify by: `x86_64-linux-gnu-gcc`-free native build of FGI for link errors, `VULKAN_SDK`-based `vulkaninfo`-style smoke: run `vkcube` with `VKFRAMEGEN=1` env and confirm no crash, chain passthrough when unset. There is no CI: checks run locally, and real-device behavior is verified manually by user.
 
 Benchmarks: `cargo bench` runs all three (criterion). `engine` (headless fgi engine: GPU time per generated frame, CPU record+submit, `create_context` latency) and `present` (end-to-end `vkQueuePresentKHR` through the loader with the freshly built layer on a headless swapchain) need a Vulkan GPU and skip themselves without one; `layer` (hook-side helpers) is CPU-only. Active present mode: `VKFRAMEGEN=1 cargo bench --bench present` (default run is inert). Compare commits with `cargo bench -- --save-baseline <name>` on the reference, then `cargo bench -- --baseline <name>` after the change. The present bench rebuilds the cdylib itself, since `cargo bench` does not refresh `libvkframegen_x2.so`.
 
