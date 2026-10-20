@@ -6,14 +6,25 @@ use std::{env, fs};
 
 use spirv_builder::{Capability, SpirvBuilder};
 
+mod transpile;
+
 const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
-  shaders    build the rust-gpu shader crate shaders/fgi into target/spirv-out/<entry>.spv";
+  shaders    build the rust-gpu shader crate shaders/fgi into target/spirv-out/<entry>.spv
+  transpile  regenerate shaders/fgi/src/<name>.rs from the SPIR-V blobs in src/shaders";
 
 fn main() -> ExitCode {
     let result = match env::args().nth(1).as_deref() {
         Some("shaders") => shaders(&root()),
+        Some("transpile") => {
+            let root = root();
+            transpile::transpile(
+                &root,
+                &root.join("src/shaders"),
+                &root.join("shaders/fgi/src"),
+            )
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;

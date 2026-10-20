@@ -1,25 +1,36 @@
-//! rust-gpu compute shaders of the fgi engine.
+//! rust-gpu compute shaders of the fgi engine, one entry point per module,
+//! named after the shader (`alpha0` … `mipmaps`). The shader modules were
+//! transpiled from the reference SPIR-V blobs by `cargo xtask transpile`;
+//! `ops` holds the hand-written primitives they share.
 
 #![no_std]
+#![cfg_attr(target_arch = "spirv", feature(asm_experimental_arch))]
 
-use spirv_std::glam::{UVec2, UVec3, Vec2, Vec4};
-use spirv_std::{Image, Sampler, spirv};
+pub mod ops;
 
-/// Toolchain smoke shader: copies LOD 0 of `t0` into `u0`, sampling at
-/// texel centers.
-#[spirv(compute(threads(8, 8, 1)))]
-pub fn smoke_copy(
-    #[spirv(global_invocation_id)] id: UVec3,
-    #[spirv(descriptor_set = 0, binding = 0)] s0: &Sampler,
-    #[spirv(descriptor_set = 0, binding = 1)] t0: &Image!(2D, type=f32, sampled),
-    #[spirv(descriptor_set = 0, binding = 2)] u0: &Image!(2D, type=f32, sampled=false),
-) {
-    let size: UVec2 = u0.query_size();
-    if id.x >= size.x || id.y >= size.y {
-        return;
-    }
-    let uv = (Vec2::new(id.x as f32, id.y as f32) + 0.5) / Vec2::new(size.x as f32, size.y as f32);
-    let color: Vec4 = t0.sample_by_lod(*s0, uv, 0.0);
-    // invariant: `id` is bounds-checked against the image size above
-    unsafe { u0.write(id.truncate(), color) };
-}
+pub mod alpha0;
+pub mod alpha1;
+pub mod alpha2;
+pub mod alpha3;
+pub mod beta0;
+pub mod beta1;
+pub mod beta2;
+pub mod beta3;
+pub mod beta4;
+pub mod delta0;
+pub mod delta1;
+pub mod delta2;
+pub mod delta3;
+pub mod delta4;
+pub mod delta5;
+pub mod delta6;
+pub mod delta7;
+pub mod delta8;
+pub mod delta9;
+pub mod gamma0;
+pub mod gamma1;
+pub mod gamma2;
+pub mod gamma3;
+pub mod gamma4;
+pub mod generate;
+pub mod mipmaps;

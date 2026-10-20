@@ -7,3 +7,5 @@ publish = false
 [dependencies]
 # its rustc_codegen_spirv pins the nightly the flake provides (see flake.nix)
 spirv-builder = "0.11.0"
+# SPIR-V parsing for `transpile`; same release rustc_codegen_spirv uses
+rspirv = "0.13"

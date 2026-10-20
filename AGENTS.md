@@ -19,7 +19,7 @@ Pure-Rust rewrite of a reference layer trimmed to its performance-mode backend. 
 - `benches/` — criterion benchmarks (engine, present, layer).
 - `tests/` — integration tests that need their own process (process-global state such as the environment).
 - `xtask/` — project automation (`cargo xtask <task>`, aliased in `.cargo/config.toml`), matklad cargo-xtask style; extend it instead of adding scripts.
-- `shaders/fgi/` — rust-gpu compute shader crate (`no_std`, `spirv-std`). Excluded from the workspace and only compiled for the SPIR-V target by `cargo xtask shaders`; has its own `Cargo.lock`.
+- `shaders/fgi/` — rust-gpu compute shader crate (`no_std`, `spirv-std`). Excluded from the workspace and only compiled for the SPIR-V target by `cargo xtask shaders`; has its own `Cargo.lock`. One module per shader (`alpha0.rs` … `mipmaps.rs`, entry point named after the shader), transpiled from the blobs by `cargo xtask transpile`; `ops.rs` holds the hand-written one-instruction helpers (GLSL.std.450 ops, `select`, `udiv`/`umod`, barrier, offset sampling) they call.
 
 ## Debugging
 
@@ -32,6 +32,7 @@ Safety: on FGI init failure, flip `force_2x=false` permanently for process; no r
 - Manifest `VkLayer_vkframegen_x2.json` → `~/.local/share/vulkan/implicit_layer.d/`
 - Layer JSON points at absolute `library_path` (absolute needed since not system-installed).
 - `cargo xtask shaders` → `target/spirv-out/<entry>.spv`, one module per entry point of `shaders/fgi` (first run builds the rust-gpu backend, ~2 min).
+- `cargo xtask transpile` → regenerates `shaders/fgi/src/<name>.rs` from `src/shaders/<name>.spv` (rustfmt'd, deterministic; overwrites hand edits). Same per-component operations as the blob minus its `NoContraction` decorations, so drivers may fuse multiply-adds.
 - Toolchain: a single nightly for everything, pinned in `flake.nix` to the date rust-gpu requires (`nightly-2026-08-15` for `spirv-builder` 0.11.0; its `rustc_codegen_spirv` refuses any other compiler). Bump the flake date and the `spirv-builder`/`spirv-std` versions together, never one alone.
 
 ## Testing / verification
