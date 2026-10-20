@@ -542,6 +542,10 @@ impl SwapState {
                     "no chain vkQueuePresentKHR",
                 ));
             };
+            log_debug!(
+                "swapctx: present generated {i} frame_idx={frame_idx} image_idx={image_idx} waits={}",
+                wait_semaphores.len()
+            );
             let pres = unsafe { queue_present(queue, &present_info) };
             if pres != vk::Result::SUCCESS && pres != vk::Result::SUBOPTIMAL_KHR {
                 if rate_limit("swapctx.present_failed", 5) {
@@ -571,6 +575,10 @@ impl SwapState {
                 "no chain vkQueuePresentKHR (final present)",
             ));
         };
+        log_debug!(
+            "swapctx: present real frame_idx={frame_idx} image_idx={present_idx} waits={}",
+            wait_semaphores.len()
+        );
         let res = unsafe { queue_present(queue, &present_info) };
         if res != vk::Result::SUCCESS && res != vk::Result::SUBOPTIMAL_KHR {
             if rate_limit("swapctx.present_failed_final", 5) {
