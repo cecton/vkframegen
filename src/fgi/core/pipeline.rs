@@ -3,11 +3,11 @@ use ash::vk::Handle as _;
 
 use std::ffi::CStr;
 
-use crate::fgi::core::{handle, Handle};
-use crate::fgi::device::Device;
-use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::core::commandbuffer::CommandBuffer;
 use crate::fgi::core::shadermodule::ShaderModule;
+use crate::fgi::core::{Handle, handle};
+use crate::fgi::device::Device;
+use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
 
 /// Compute pipeline wrapper, C++-reference mirror: one set layout
@@ -52,9 +52,8 @@ impl Pipeline {
         };
         let mut layout = vk::PipelineLayout::null();
         // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
-        let res = unsafe {
-            create_pipeline_layout(dev, &layout_info, std::ptr::null(), &mut layout)
-        };
+        let res =
+            unsafe { create_pipeline_layout(dev, &layout_info, std::ptr::null(), &mut layout) };
         if res != vk::Result::SUCCESS || layout.is_null() {
             return Err(VulkanError::new(res, "Failed to create pipeline layout"));
         }

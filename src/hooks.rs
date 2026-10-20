@@ -242,8 +242,7 @@ pub struct NextDevice {
             *mut u32,
         ) -> vk::Result,
     >,
-    pub device_wait_idle:
-        Option<unsafe extern "system" fn(vk::Device) -> vk::Result>,
+    pub device_wait_idle: Option<unsafe extern "system" fn(vk::Device) -> vk::Result>,
     pub destroy_device:
         Option<unsafe extern "system" fn(vk::Device, *const AllocationCallbacks<'_>)>,
     pub set_device_loader_data:
@@ -452,7 +451,10 @@ impl NextDevice {
         // Validate the capture: a pointer that is not in an executable mapping
         // cannot be called (e.g. a malformed or corrupted chain); fall back to
         // the GPA path instead of risking an unmapped-call crash.
-        if next.set_device_loader_data.is_none_or(|f| !fn_ptr_mapped(f as *const ())) {
+        if next
+            .set_device_loader_data
+            .is_none_or(|f| !fn_ptr_mapped(f as *const ()))
+        {
             next.set_device_loader_data = None;
             f! { set_device_loader_data, "vkSetDeviceLoaderData" }
         }
@@ -941,8 +943,7 @@ pub fn remove_swapchain_ctx(raw: isize) {
 }
 
 pub fn hook_table_len() -> usize {
-    crate::hooks::lock_tracked(instance_map(), "NEXT_INSTANCE")
-        .len()
+    crate::hooks::lock_tracked(instance_map(), "NEXT_INSTANCE").len()
 }
 
 #[repr(C)]
@@ -1112,7 +1113,10 @@ pub fn capture_device_link(info: &vk::DeviceCreateInfo<'_>) -> Option<NextDevice
                     set_loader_data = Some(unsafe {
                         std::mem::transmute::<
                             *const std::ffi::c_void,
-                            unsafe extern "system" fn(vk::Device, *mut std::ffi::c_void) -> vk::Result,
+                            unsafe extern "system" fn(
+                                vk::Device,
+                                *mut std::ffi::c_void,
+                            ) -> vk::Result,
                         >(hdr.u)
                     });
                 }
@@ -1701,8 +1705,8 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
 
     let result = match present {
         Ok(res) => {
-            if let Some(entry) = crate::hooks::lock_tracked(swap_states_map(), "SWAP_STATES")
-                .get_mut(&sraw)
+            if let Some(entry) =
+                crate::hooks::lock_tracked(swap_states_map(), "SWAP_STATES").get_mut(&sraw)
             {
                 entry.consecutive_failures = 0;
             }
@@ -1741,9 +1745,7 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
                 if let Err(e) = crate::swapctx::wait_device_idle(&dev)
                     && rate_limit("hooks.degrade_wait_idle", 10)
                 {
-                    log_warn!(
-                        "vkQueuePresentKHR: degrade device-idle wait failed: {e}"
-                    );
+                    log_warn!("vkQueuePresentKHR: degrade device-idle wait failed: {e}");
                 }
                 let ctx_id = ctx.lock().unwrap_or_else(|p| p.into_inner()).ctx_id();
                 if let Err(del) = crate::fgi::delete_context(ctx_id) {
@@ -1855,7 +1857,9 @@ pub unsafe fn hook_vkDestroySwapchainKHR_body(
         let wait_err = dev
             .map(|d| crate::swapctx::wait_device_idle(&d))
             .unwrap_or(Ok(()));
-        if let Err(e) = wait_err && rate_limit("hooks.destroy_wait_idle", 10) {
+        if let Err(e) = wait_err
+            && rate_limit("hooks.destroy_wait_idle", 10)
+        {
             log_warn!("vkDestroySwapchainKHR: pre-destroy device idle wait failed: {e}");
         }
         if dev.is_none() && rate_limit("hooks.destroy_no_wait_idle", 10) {
@@ -1874,10 +1878,9 @@ pub unsafe fn hook_vkDestroySwapchainKHR_body(
     let table_next = crate::hooks::lock_tracked(device_map(), "NEXT_DEVICE")
         .get(&raw)
         .and_then(|n| n.destroy_swapchain);
-    let destroy = table_next
-        .or_else(|| {
-            resolve_destroy_via_gpa::<PfnDestroySwapchain>(device, "vkDestroySwapchainKHR")
-        });
+    let destroy = table_next.or_else(|| {
+        resolve_destroy_via_gpa::<PfnDestroySwapchain>(device, "vkDestroySwapchainKHR")
+    });
     match destroy {
         Some(f) => unsafe { f(device, swapchain, p_allocator) },
         None => {
@@ -2006,7 +2009,12 @@ mod tests {
     use super::*;
 
     fn held(tag: &str) -> usize {
-        HELD_NOW.lock().unwrap().iter().filter(|t| **t == tag).count()
+        HELD_NOW
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| **t == tag)
+            .count()
     }
 
     #[test]
@@ -2015,9 +2023,16 @@ mod tests {
         static INNER: Mutex<()> = Mutex::new(());
         let outer = lock_tracked(&OUTER, "test.tracker.outer");
         let inner = lock_tracked(&INNER, "test.tracker.inner");
-        assert_eq!((held("test.tracker.outer"), held("test.tracker.inner")), (1, 1));
+        assert_eq!(
+            (held("test.tracker.outer"), held("test.tracker.inner")),
+            (1, 1)
+        );
         drop(inner);
-        assert_eq!(held("test.tracker.outer"), 1, "releasing the inner lock forgot the outer one");
+        assert_eq!(
+            held("test.tracker.outer"),
+            1,
+            "releasing the inner lock forgot the outer one"
+        );
         assert_eq!(held("test.tracker.inner"), 0);
         drop(outer);
         assert_eq!(held("test.tracker.outer"), 0);
@@ -2037,14 +2052,20 @@ mod tests {
         assert_eq!(results[0], vk::Result::SUBOPTIMAL_KHR);
 
         // pResults is optional
-        let info = vk::PresentInfoKHR::default().swapchains(&swapchains).image_indices(&indices);
+        let info = vk::PresentInfoKHR::default()
+            .swapchains(&swapchains)
+            .image_indices(&indices);
         let got = unsafe { report_present_result(&info, vk::Result::ERROR_OUT_OF_DATE_KHR) };
         assert_eq!(got, vk::Result::ERROR_OUT_OF_DATE_KHR);
     }
 
     #[test]
     fn rate_limit_success_resets_shared_counter() {
-        let name: &'static str = Box::leak("rate_limit_success_resets_shared_counter".to_string().into_boxed_str());
+        let name: &'static str = Box::leak(
+            "rate_limit_success_resets_shared_counter"
+                .to_string()
+                .into_boxed_str(),
+        );
         assert!(rate_limit(name, 5));
         assert!(!rate_limit(name, 5));
         assert!(!rate_limit(name, 5));

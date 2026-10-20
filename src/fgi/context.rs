@@ -193,7 +193,10 @@ impl Context {
             frame_idx: 0,
             data,
             mipmaps,
-            alpha: alpha_vec.try_into().ok().ok_or_else(|| unknown("alpha array"))?,
+            alpha: alpha_vec
+                .try_into()
+                .ok()
+                .ok_or_else(|| unknown("alpha array"))?,
             beta,
             gamma: gamma_vec
                 .try_into()
@@ -339,7 +342,8 @@ struct EngineState {
     shaders: ShaderPool,
     resources: ResourcePool,
     device: Device,
-    #[allow(dead_code)] // instance: kept alive for drop-order protocol (vkDestroyDevice must precede vkDestroyInstance) and future identity queries
+    #[allow(dead_code)]
+    // instance: kept alive for drop-order protocol (vkDestroyDevice must precede vkDestroyInstance) and future identity queries
     instance: Instance,
     generation_count: u64,
     flow_scale: f32,
@@ -576,15 +580,8 @@ impl FdClaim {
 /// submissions for one frame. `in_sem`/`out_sem` are the opaque fd
 /// semaphores crossing into/out of the layer; the C++ int `-1` sentinel
 /// semantics are preserved (`-1` = absent).
-pub fn present_context(
-    id: i32,
-    in_sem: &mut FdClaim,
-    out_sem: &mut [FdClaim],
-) -> Result<()> {
-    crate::log_trace!(
-        "fgi: present_context(id={id}, outs={})",
-        out_sem.len()
-    );
+pub fn present_context(id: i32, in_sem: &mut FdClaim, out_sem: &mut [FdClaim]) -> Result<()> {
+    crate::log_trace!("fgi: present_context(id={id}, outs={})", out_sem.len());
     // Claims arrive from the swapctx call site (fd hygiene lives in
     // `FdClaim`'s exactly-once contract); no re-claiming at this boundary.
     let mut engine = engine_lock()?;

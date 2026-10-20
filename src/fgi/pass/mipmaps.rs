@@ -11,12 +11,12 @@ use crate::fgi::pass::EngineCtx;
 use crate::fgi::utils::BarrierBuilder;
 
 /// Descriptor-type table, mirroring the C++ `getShader("mipmaps")` call.
-pub(crate) fn input_for_frame<'a>(
-    frame_count: u64,
-    even: &'a Image,
-    odd: &'a Image,
-) -> &'a Image {
-    if frame_count.is_multiple_of(2) { even } else { odd }
+pub(crate) fn input_for_frame<'a>(frame_count: u64, even: &'a Image, odd: &'a Image) -> &'a Image {
+    if frame_count.is_multiple_of(2) {
+        even
+    } else {
+        odd
+    }
 }
 
 pub(crate) fn mipmaps_shader_table() -> &'static [(usize, vk::DescriptorType)] {

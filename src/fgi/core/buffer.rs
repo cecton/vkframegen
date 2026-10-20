@@ -1,7 +1,7 @@
 use ash::vk;
 use ash::vk::Handle as _;
 
-use crate::fgi::core::{handle, Handle};
+use crate::fgi::core::{Handle, handle};
 use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
@@ -20,11 +20,7 @@ impl Buffer {
     /// pod payloads (e.g. the 48-byte ConstantBuffer) into a byte slice
     /// themselves before handing it over; the C++ template overload collapses
     /// into this single byte-slice constructor.
-    pub fn new(
-        device: &Device,
-        data: &[u8],
-        usage: vk::BufferUsageFlags,
-    ) -> Result<Self> {
+    pub fn new(device: &Device, data: &[u8], usage: vk::BufferUsageFlags) -> Result<Self> {
         let size = data.len() as u64;
         let posts = device.posts();
         let create_buffer = need(posts, posts.create_buffer, "vkCreateBuffer")?;
@@ -69,7 +65,9 @@ impl Buffer {
 
         let mut mem_props = vk::PhysicalDeviceMemoryProperties::default();
         // invariant: fn pointer validated via need(); map pointer valid until unmap; handle/pointer parameters are freshly created locals valid for the duration of this call.
-        unsafe { get_physical_device_memory_properties(device.get_physical_device(), &mut mem_props) };
+        unsafe {
+            get_physical_device_memory_properties(device.get_physical_device(), &mut mem_props)
+        };
 
         let mut mem_type: Option<u32> = None;
         for i in 0..mem_props.memory_type_count {
@@ -115,14 +113,24 @@ impl Buffer {
                 free_memory(dev, memory, std::ptr::null());
             }
             cleanup_buffer(buffer);
-            return Err(VulkanError::new(res, "Failed to bind memory to Vulkan buffer"));
+            return Err(VulkanError::new(
+                res,
+                "Failed to bind memory to Vulkan buffer",
+            ));
         }
 
         // upload payload
         let mut dst: *mut u8 = std::ptr::null_mut();
         // invariant: fn pointer validated via need(); map pointer valid until unmap; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe {
-            map_memory(dev, memory, 0, size, vk::MemoryMapFlags::empty(), (&mut dst as *mut *mut u8).cast())
+            map_memory(
+                dev,
+                memory,
+                0,
+                size,
+                vk::MemoryMapFlags::empty(),
+                (&mut dst as *mut *mut u8).cast(),
+            )
         };
         if res != vk::Result::SUCCESS || dst.is_null() {
             // invariant: fn pointer validated via need(); map pointer valid until unmap; handle/pointer parameters are freshly created locals valid for the duration of this call.
@@ -130,7 +138,10 @@ impl Buffer {
                 free_memory(dev, memory, std::ptr::null());
             }
             cleanup_buffer(buffer);
-            return Err(VulkanError::new(res, "Failed to map memory for Vulkan buffer"));
+            return Err(VulkanError::new(
+                res,
+                "Failed to map memory for Vulkan buffer",
+            ));
         }
         // invariant: `dst` is a mapped HOST_COHERENT region of exactly `size`
         // bytes, valid until unmap; `data.len() == size` by construction.
@@ -170,4 +181,3 @@ impl Buffer {
         self.size
     }
 }
-

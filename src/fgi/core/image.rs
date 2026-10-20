@@ -1,12 +1,12 @@
 use std::ffi::c_void;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use ash::vk;
 use ash::vk::Handle as _;
 
-use crate::fgi::core::{handle, Handle};
+use crate::fgi::core::{Handle, handle};
 use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
@@ -58,14 +58,17 @@ impl Image {
             sharing_mode: vk::SharingMode::EXCLUSIVE,
             ..Default::default()
         };
-        let (image, memory, view) = create_image_and_memory(
+        let (image, memory, view) =
+            create_image_and_memory(device, &create_info, format, aspect_flags, None)?;
+        Ok(assemble(
             device,
-            &create_info,
+            image,
+            memory,
+            view,
+            extent,
             format,
             aspect_flags,
-            None,
-        )?;
-        Ok(assemble(device, image, memory, view, extent, format, aspect_flags))
+        ))
     }
 
     /// Image whose backing memory is imported from an already-open `fd`
@@ -117,15 +120,18 @@ impl Image {
         // yet succeeded (import never attempted or `vkAllocateMemory`
         // failed) and forgets it the instant the fd import succeeds, since
         // the driver then owns (and will close) the descriptor itself.
-        let (image, memory, view) = create_image_and_memory(
+        let (image, memory, view) =
+            create_image_and_memory(device, &create_info, format, aspect_flags, fd)?;
+
+        Ok(assemble(
             device,
-            &create_info,
+            image,
+            memory,
+            view,
+            extent,
             format,
             aspect_flags,
-            fd,
-        )?;
-
-        Ok(assemble(device, image, memory, view, extent, format, aspect_flags))
+        ))
     }
 
     /// Sampled-info-only view variant: wraps an externally produced `VkImage`
@@ -359,7 +365,10 @@ fn alloc_bind_image_memory(
     if res != vk::Result::SUCCESS {
         // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
         unsafe { free_memory(dev, memory, std::ptr::null()) };
-        return Err(VulkanError::new(res, "Failed to bind memory to Vulkan image"));
+        return Err(VulkanError::new(
+            res,
+            "Failed to bind memory to Vulkan image",
+        ));
     }
 
     Ok(memory)
@@ -394,7 +403,8 @@ fn create_view(
     };
     let mut view = vk::ImageView::null();
     // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
-    let res = unsafe { create_image_view(device.handle(), &create_info, std::ptr::null(), &mut view) };
+    let res =
+        unsafe { create_image_view(device.handle(), &create_info, std::ptr::null(), &mut view) };
     if res != vk::Result::SUCCESS || view.is_null() {
         return Err(VulkanError::new(res, "Failed to create image view"));
     }

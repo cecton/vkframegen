@@ -4,7 +4,7 @@ use std::sync::Arc;
 use ash::vk;
 use ash::vk::Handle as _;
 
-use crate::fgi::core::{handle, Handle};
+use crate::fgi::core::{Handle, handle};
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::Posts;
 
@@ -20,14 +20,15 @@ pub struct Instance {
 impl Instance {
     /// Create a Vulkan 1.3 instance without extensions, mirroring the C++
     /// `requiredExtensions = {}` table and `VK_API_VERSION_1_3` request.
-    pub fn new(
-        get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
-    ) -> Result<Self> {
+    pub fn new(get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr) -> Result<Self> {
         // invariant: `get_instance_proc_addr` must be a valid loader entry
         // point (e.g. from vkGetInstanceProcAddr chain resolution done by the
         // layer bootstrap); calling it with a null instance is legal per spec.
-        let create_instance: Option<vk::PFN_vkCreateInstance> =
-            proc_i(get_instance_proc_addr, vk::Instance::null(), c"vkCreateInstance");
+        let create_instance: Option<vk::PFN_vkCreateInstance> = proc_i(
+            get_instance_proc_addr,
+            vk::Instance::null(),
+            c"vkCreateInstance",
+        );
         let Some(create_instance) = create_instance else {
             return Err(VulkanError::new(
                 vk::Result::ERROR_INITIALIZATION_FAILED,
@@ -92,10 +93,12 @@ impl Instance {
         self.get_instance_proc_addr
     }
 
-    pub fn get_device_proc_addr_pfn(
-        &self,
-    ) -> Result<vk::PFN_vkGetDeviceProcAddr> {
-        let Some(pfn) = proc_i(self.get_instance_proc_addr, self.handle(), c"vkGetDeviceProcAddr") else {
+    pub fn get_device_proc_addr_pfn(&self) -> Result<vk::PFN_vkGetDeviceProcAddr> {
+        let Some(pfn) = proc_i(
+            self.get_instance_proc_addr,
+            self.handle(),
+            c"vkGetDeviceProcAddr",
+        ) else {
             return Err(VulkanError::new(
                 vk::Result::ERROR_INITIALIZATION_FAILED,
                 "Failed to resolve vkGetDeviceProcAddr",
@@ -124,5 +127,3 @@ pub fn proc_i<F: Copy>(
     let raw = unsafe { gipa(instance, name.as_ptr()) };
     crate::fgi::forward::proc_of(raw)
 }
-
-

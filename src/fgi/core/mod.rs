@@ -10,8 +10,8 @@ pub mod sampler;
 pub mod semaphore;
 pub mod shadermodule;
 
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use ash::vk;
 
@@ -57,10 +57,7 @@ pub fn handle<T: Copy + Default, F: FnMut(T) + Send + Sync + 'static>(
     value: T,
     deleter: F,
 ) -> Handle<T> {
-    Arc::new(HandleBox(
-        Some(value),
-        Box::new(deleter) as Deleter<T>,
-    ))
+    Arc::new(HandleBox(Some(value), Box::new(deleter) as Deleter<T>))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

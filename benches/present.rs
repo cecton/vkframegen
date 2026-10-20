@@ -94,7 +94,10 @@ impl Harness {
     fn new(width: u32, height: u32) -> Result<Self, String> {
         let entry = unsafe { ash::Entry::load() }.map_err(|e| e.to_string())?;
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
-        let exts = [ash::khr::surface::NAME.as_ptr(), ash::ext::headless_surface::NAME.as_ptr()];
+        let exts = [
+            ash::khr::surface::NAME.as_ptr(),
+            ash::ext::headless_surface::NAME.as_ptr(),
+        ];
         let instance = unsafe {
             entry.create_instance(
                 &vk::InstanceCreateInfo::default()
@@ -246,7 +249,9 @@ fn present(c: &mut Criterion) {
         }
 
         let mut group = c.benchmark_group(format!("present/{mode}"));
-        group.sample_size(20).measurement_time(Duration::from_secs(3));
+        group
+            .sample_size(20)
+            .measurement_time(Duration::from_secs(3));
         group.bench_function(BenchmarkId::new("queue_present_call", name), |b| {
             b.iter_custom(|iters| (0..iters).map(|_| harness.frame()).sum());
         });

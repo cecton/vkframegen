@@ -4,7 +4,7 @@ use std::sync::Arc;
 use ash::vk;
 use ash::vk::Handle as _;
 
-use crate::fgi::core::{handle, Handle};
+use crate::fgi::core::{Handle, handle};
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::Posts;
 use crate::fgi::instance::Instance;
@@ -50,14 +50,21 @@ impl Device {
 
         let mut device_count = 0u32;
         // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
-        let res = unsafe { enumerate_physical_devices(vk_instance, &mut device_count, std::ptr::null_mut()) };
+        let res = unsafe {
+            enumerate_physical_devices(vk_instance, &mut device_count, std::ptr::null_mut())
+        };
         if res != vk::Result::SUCCESS || device_count == 0 {
-            return Err(VulkanError::new(res, "Failed to enumerate physical devices"));
+            return Err(VulkanError::new(
+                res,
+                "Failed to enumerate physical devices",
+            ));
         }
 
         let mut devices = vec![vk::PhysicalDevice::null(); device_count as usize];
         // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
-        let res = unsafe { enumerate_physical_devices(vk_instance, &mut device_count, devices.as_mut_ptr()) };
+        let res = unsafe {
+            enumerate_physical_devices(vk_instance, &mut device_count, devices.as_mut_ptr())
+        };
         if res != vk::Result::SUCCESS {
             return Err(VulkanError::new(res, "Failed to get physical devices"));
         }
@@ -98,10 +105,22 @@ impl Device {
 
         let mut family_count = 0u32;
         // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
-        unsafe { get_physical_device_queue_family_properties(physical_device, &mut family_count, std::ptr::null_mut()) };
+        unsafe {
+            get_physical_device_queue_family_properties(
+                physical_device,
+                &mut family_count,
+                std::ptr::null_mut(),
+            )
+        };
         let mut queue_families = vec![vk::QueueFamilyProperties::default(); family_count as usize];
         // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
-        unsafe { get_physical_device_queue_family_properties(physical_device, &mut family_count, queue_families.as_mut_ptr()) };
+        unsafe {
+            get_physical_device_queue_family_properties(
+                physical_device,
+                &mut family_count,
+                queue_families.as_mut_ptr(),
+            )
+        };
 
         let mut compute_family_idx: Option<u32> = None;
         for (i, props) in queue_families.iter().enumerate() {
@@ -144,8 +163,10 @@ impl Device {
             ..Default::default()
         };
 
-        let extension_names: Vec<*const std::ffi::c_char> =
-            REQUIRED_DEVICE_EXTENSIONS.iter().map(|e| e.as_ptr()).collect();
+        let extension_names: Vec<*const std::ffi::c_char> = REQUIRED_DEVICE_EXTENSIONS
+            .iter()
+            .map(|e| e.as_ptr())
+            .collect();
 
         let create_info = vk::DeviceCreateInfo {
             p_next: (&mut features12 as *mut vk::PhysicalDeviceVulkan12Features).cast(),
@@ -165,7 +186,8 @@ impl Device {
 
         let mut device = vk::Device::null();
         // invariant: fn pointer from posts (instance-level resolve); handle/pointer parameters are freshly created locals valid for the duration of this call.
-        let res = unsafe { create_device(physical_device, &create_info, std::ptr::null(), &mut device) };
+        let res =
+            unsafe { create_device(physical_device, &create_info, std::ptr::null(), &mut device) };
         if res != vk::Result::SUCCESS || device.is_null() {
             return Err(VulkanError::new(res, "Failed to create logical device"));
         }

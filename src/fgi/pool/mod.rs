@@ -11,6 +11,9 @@ use crate::fgi::error::{Result, VulkanError};
 /// instead of panicking (host must never crash).
 pub(crate) fn lock<T>(lock: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
     lock.lock().map_err(|e| {
-        VulkanError::new(vk::Result::ERROR_UNKNOWN, format!("Pool mutex poisoned: {e}"))
+        VulkanError::new(
+            vk::Result::ERROR_UNKNOWN,
+            format!("Pool mutex poisoned: {e}"),
+        )
     })
 }

@@ -21,12 +21,7 @@ impl VulkanError {
 
 impl fmt::Display for VulkanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} (error {})",
-            self.msg,
-            self.result.as_raw()
-        )
+        write!(f, "{} (error {})", self.msg, self.result.as_raw())
     }
 }
 

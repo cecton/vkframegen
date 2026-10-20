@@ -1,7 +1,7 @@
 use ash::vk;
 use ash::vk::Handle as _;
 
-use crate::fgi::core::{handle, Handle};
+use crate::fgi::core::{Handle, handle};
 use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
@@ -24,11 +24,8 @@ impl ShaderModule {
     ) -> Result<Self> {
         let posts = device.posts();
         let create_shader_module = need(posts, posts.create_shader_module, "vkCreateShaderModule")?;
-        let destroy_shader_module = need(
-            posts,
-            posts.destroy_shader_module,
-            "vkDestroyShaderModule",
-        )?;
+        let destroy_shader_module =
+            need(posts, posts.destroy_shader_module, "vkDestroyShaderModule")?;
         let create_descriptor_set_layout = need(
             posts,
             posts.create_descriptor_set_layout,
@@ -98,7 +95,10 @@ impl ShaderModule {
         if res != vk::Result::SUCCESS || layout.is_null() {
             // invariant: fn pointer validated via need(); out-param only used this call; handle/pointer parameters are freshly created locals valid for the duration of this call.
             unsafe { destroy_shader_module(dev, module, std::ptr::null()) };
-            return Err(VulkanError::new(res, "Failed to create descriptor set layout"));
+            return Err(VulkanError::new(
+                res,
+                "Failed to create descriptor set layout",
+            ));
         }
 
         Ok(Self {

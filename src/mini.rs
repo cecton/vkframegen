@@ -132,10 +132,16 @@ impl Image {
         // find memory type
         let mut mem_reqs = vk::MemoryRequirements::default();
         unsafe { get_image_mem_reqs(device, image, &mut mem_reqs) };
-        let mem_type =
-            choose_device_local_mem_type(mem_reqs.memory_type_bits, wrapper_memory_types(mem_props)).ok_or_else(|| {
-                err(vk::Result::ERROR_UNKNOWN, "Unable to find memory type for image")
-            })?;
+        let mem_type = choose_device_local_mem_type(
+            mem_reqs.memory_type_bits,
+            wrapper_memory_types(mem_props),
+        )
+        .ok_or_else(|| {
+            err(
+                vk::Result::ERROR_UNKNOWN,
+                "Unable to find memory type for image",
+            )
+        })?;
 
         // allocate dedicated memory; export path chains
         // VkExportMemoryAllocateInfo -> VkMemoryDedicatedAllocateInfo
@@ -311,10 +317,7 @@ impl Semaphore {
         device: vk::Device,
         fd_out: Option<*mut std::ffi::c_int>,
     ) -> Result<Semaphore> {
-        log_debug!(
-            "mini: semaphore create (export={})",
-            fd_out.is_some()
-        );
+        log_debug!("mini: semaphore create (export={})", fd_out.is_some());
         let Some(create_semaphore) = next.create_semaphore else {
             return Err(VulkanError::new(
                 vk::Result::ERROR_INITIALIZATION_FAILED,
@@ -334,7 +337,11 @@ impl Semaphore {
             return Err(VulkanError::new(res, "Unable to create semaphore"));
         }
         // owned from here on: a failed export drops it, destroying the handle
-        let built = Semaphore { next, device, semaphore };
+        let built = Semaphore {
+            next,
+            device,
+            semaphore,
+        };
         if let Some(fd_out) = fd_out {
             let Some(get_semaphore_fd) = next.get_semaphore_fd else {
                 return Err(VulkanError::new(
@@ -414,7 +421,11 @@ impl CommandPool {
         if res != vk::Result::SUCCESS || command_pool == vk::CommandPool::null() {
             return Err(VulkanError::new(res, "Unable to create command pool"));
         }
-        Ok(CommandPool { next, device, command_pool })
+        Ok(CommandPool {
+            next,
+            device,
+            command_pool,
+        })
     }
 
     #[inline]
@@ -471,7 +482,10 @@ impl CommandBuffer {
                 "no chain vkSetDeviceLoaderData",
             ));
         };
-        log_debug!("mini: command buffer allocate pool={:#x}", pool.handle().as_raw());
+        log_debug!(
+            "mini: command buffer allocate pool={:#x}",
+            pool.handle().as_raw()
+        );
         let desc = vk::CommandBufferAllocateInfo::default()
             .command_pool(pool.handle())
             .level(vk::CommandBufferLevel::PRIMARY)
@@ -481,9 +495,8 @@ impl CommandBuffer {
         if res != vk::Result::SUCCESS || command_buffer == vk::CommandBuffer::null() {
             return Err(VulkanError::new(res, "Unable to allocate command buffer"));
         }
-        let res = unsafe {
-            set_loader_data(device, command_buffer.as_raw() as *mut std::ffi::c_void)
-        };
+        let res =
+            unsafe { set_loader_data(device, command_buffer.as_raw() as *mut std::ffi::c_void) };
         if res != vk::Result::SUCCESS {
             return Err(VulkanError::new(
                 res,
@@ -602,7 +615,12 @@ impl Drop for CommandBuffer {
         }
         match self.next.free_cmd {
             Some(f) => unsafe {
-                f(self.device, self.command_pool, 1, std::slice::from_ref(&self.command_buffer).as_ptr())
+                f(
+                    self.device,
+                    self.command_pool,
+                    1,
+                    std::slice::from_ref(&self.command_buffer).as_ptr(),
+                )
             },
             None => log_error!("mini: Drop CommandBuffer: no chain vkFreeCommandBuffers"),
         }
@@ -706,13 +724,27 @@ pub unsafe fn copy_image(
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
                 .layer_count(1),
         )
-        .src_offsets([vk::Offset3D::default(), vk::Offset3D { x: width as i32, y: height as i32, z: 1 }])
+        .src_offsets([
+            vk::Offset3D::default(),
+            vk::Offset3D {
+                x: width as i32,
+                y: height as i32,
+                z: 1,
+            },
+        ])
         .dst_subresource(
             vk::ImageSubresourceLayers::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
                 .layer_count(1),
         )
-        .dst_offsets([vk::Offset3D::default(), vk::Offset3D { x: width as i32, y: height as i32, z: 1 }]);
+        .dst_offsets([
+            vk::Offset3D::default(),
+            vk::Offset3D {
+                x: width as i32,
+                y: height as i32,
+                z: 1,
+            },
+        ]);
     unsafe {
         cmd_blit_image(
             buf,
@@ -854,24 +886,46 @@ mod tests {
             FAIL.with(Cell::get) == f
         }
         fn res(f: Fail) -> vk::Result {
-            if failing(f) { vk::Result::ERROR_OUT_OF_DEVICE_MEMORY } else { vk::Result::SUCCESS }
+            if failing(f) {
+                vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+            } else {
+                vk::Result::SUCCESS
+            }
         }
 
-        unsafe extern "system" fn create_image(_: vk::Device, _: *const vk::ImageCreateInfo<'_>, _: *const vk::AllocationCallbacks<'_>, out: *mut vk::Image) -> vk::Result {
+        unsafe extern "system" fn create_image(
+            _: vk::Device,
+            _: *const vk::ImageCreateInfo<'_>,
+            _: *const vk::AllocationCallbacks<'_>,
+            out: *mut vk::Image,
+        ) -> vk::Result {
             bump(&IMAGES, 1);
             unsafe { *out = vk::Image::from_raw(0x10) };
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn destroy_image(_: vk::Device, _: vk::Image, _: *const vk::AllocationCallbacks<'_>) {
+        unsafe extern "system" fn destroy_image(
+            _: vk::Device,
+            _: vk::Image,
+            _: *const vk::AllocationCallbacks<'_>,
+        ) {
             bump(&IMAGES, -1);
         }
-        unsafe extern "system" fn mem_reqs(_: vk::Device, _: vk::Image, r: *mut vk::MemoryRequirements) {
+        unsafe extern "system" fn mem_reqs(
+            _: vk::Device,
+            _: vk::Image,
+            r: *mut vk::MemoryRequirements,
+        ) {
             unsafe {
                 (*r).memory_type_bits = if failing(Fail::MemoryType) { 0 } else { 1 };
                 (*r).size = 64;
             }
         }
-        unsafe extern "system" fn allocate_memory(_: vk::Device, _: *const vk::MemoryAllocateInfo<'_>, _: *const vk::AllocationCallbacks<'_>, out: *mut vk::DeviceMemory) -> vk::Result {
+        unsafe extern "system" fn allocate_memory(
+            _: vk::Device,
+            _: *const vk::MemoryAllocateInfo<'_>,
+            _: *const vk::AllocationCallbacks<'_>,
+            out: *mut vk::DeviceMemory,
+        ) -> vk::Result {
             if failing(Fail::Allocate) {
                 return res(Fail::Allocate);
             }
@@ -879,25 +933,51 @@ mod tests {
             unsafe { *out = vk::DeviceMemory::from_raw(0x20) };
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn free_memory(_: vk::Device, _: vk::DeviceMemory, _: *const vk::AllocationCallbacks<'_>) {
+        unsafe extern "system" fn free_memory(
+            _: vk::Device,
+            _: vk::DeviceMemory,
+            _: *const vk::AllocationCallbacks<'_>,
+        ) {
             bump(&MEMORY, -1);
         }
-        unsafe extern "system" fn bind_image_mem(_: vk::Device, _: vk::Image, _: vk::DeviceMemory, _: u64) -> vk::Result {
+        unsafe extern "system" fn bind_image_mem(
+            _: vk::Device,
+            _: vk::Image,
+            _: vk::DeviceMemory,
+            _: u64,
+        ) -> vk::Result {
             res(Fail::Bind)
         }
-        unsafe extern "system" fn get_memory_fd(_: vk::Device, _: *const vk::MemoryGetFdInfoKHR<'_>, fd: *mut i32) -> vk::Result {
+        unsafe extern "system" fn get_memory_fd(
+            _: vk::Device,
+            _: *const vk::MemoryGetFdInfoKHR<'_>,
+            fd: *mut i32,
+        ) -> vk::Result {
             unsafe { *fd = if failing(Fail::MemoryFd) { -1 } else { 1000 } };
             res(Fail::MemoryFd)
         }
-        unsafe extern "system" fn create_semaphore(_: vk::Device, _: *const vk::SemaphoreCreateInfo<'_>, _: *const vk::AllocationCallbacks<'_>, out: *mut vk::Semaphore) -> vk::Result {
+        unsafe extern "system" fn create_semaphore(
+            _: vk::Device,
+            _: *const vk::SemaphoreCreateInfo<'_>,
+            _: *const vk::AllocationCallbacks<'_>,
+            out: *mut vk::Semaphore,
+        ) -> vk::Result {
             bump(&SEMAPHORES, 1);
             unsafe { *out = vk::Semaphore::from_raw(0x30) };
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn destroy_semaphore(_: vk::Device, _: vk::Semaphore, _: *const vk::AllocationCallbacks<'_>) {
+        unsafe extern "system" fn destroy_semaphore(
+            _: vk::Device,
+            _: vk::Semaphore,
+            _: *const vk::AllocationCallbacks<'_>,
+        ) {
             bump(&SEMAPHORES, -1);
         }
-        unsafe extern "system" fn get_semaphore_fd(_: vk::Device, _: *const vk::SemaphoreGetFdInfoKHR<'_>, fd: *mut i32) -> vk::Result {
+        unsafe extern "system" fn get_semaphore_fd(
+            _: vk::Device,
+            _: *const vk::SemaphoreGetFdInfoKHR<'_>,
+            fd: *mut i32,
+        ) -> vk::Result {
             unsafe { *fd = if failing(Fail::SemaphoreFd) { -1 } else { 1001 } };
             res(Fail::SemaphoreFd)
         }
@@ -933,7 +1013,10 @@ mod tests {
                     stub_next(),
                     vk::Device::from_raw(1),
                     &props,
-                    vk::Extent2D { width: 8, height: 8 },
+                    vk::Extent2D {
+                        width: 8,
+                        height: 8,
+                    },
                     vk::Format::R16G16B16A16_SFLOAT,
                     vk::ImageUsageFlags::TRANSFER_DST,
                     vk::ImageAspectFlags::COLOR,
@@ -970,7 +1053,9 @@ mod tests {
         fn semaphore_export_failure_destroys_semaphore() {
             FAIL.with(|f| f.set(Fail::SemaphoreFd));
             let mut fd = -1;
-            let Err(e) = (unsafe { Semaphore::export(stub_next(), vk::Device::from_raw(1), &mut fd) }) else {
+            let Err(e) =
+                (unsafe { Semaphore::export(stub_next(), vk::Device::from_raw(1), &mut fd) })
+            else {
                 panic!("semaphore export should have failed");
             };
             assert!(e.msg.starts_with("Unable to export semaphore"), "{e}");

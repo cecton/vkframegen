@@ -88,9 +88,8 @@ impl ResourcePool {
         first_iter: bool,
         first_iter_s: bool,
     ) -> Result<Buffer> {
-        let hash = timestamp.to_bits() as u64
-            | (first_iter as u64) << 32
-            | (first_iter_s as u64) << 33;
+        let hash =
+            timestamp.to_bits() as u64 | (first_iter as u64) << 32 | (first_iter_s as u64) << 33;
 
         let buffers = lock(&self.buffers)?;
         if let Some(buffer) = buffers.get(&hash) {
@@ -128,9 +127,8 @@ impl ResourcePool {
         compare: vk::CompareOp,
         is_white: bool,
     ) -> Result<Sampler> {
-        let hash = (mode.as_raw() as u64)
-            | (compare.as_raw() as u64) << 8
-            | (is_white as u64) << 16;
+        let hash =
+            (mode.as_raw() as u64) | (compare.as_raw() as u64) << 8 | (is_white as u64) << 16;
 
         let samplers = lock(&self.samplers)?;
         if let Some(sampler) = samplers.get(&hash) {
@@ -155,8 +153,7 @@ mod tests {
     fn payload_first_iter_fields_always_zero() {
         for first_iter in [false, true] {
             for first_iter_s in [false, true] {
-                let data =
-                    build_constant_buffer_payload(1.5, first_iter, first_iter_s, false, 1.0);
+                let data = build_constant_buffer_payload(1.5, first_iter, first_iter_s, false, 1.0);
                 let bytes = unsafe {
                     std::slice::from_raw_parts(
                         std::ptr::addr_of!(data).cast::<u8>(),

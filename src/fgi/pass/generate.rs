@@ -64,9 +64,7 @@ impl Generate {
         let shader_module = vk
             .shaders
             .get_shader(device, "generate", generate_shader_table())?;
-        let pipeline = vk
-            .shaders
-            .get_pipeline(device, "generate")?;
+        let pipeline = vk.shaders.get_pipeline(device, "generate")?;
         let sampler0 = vk.resources.get_sampler(
             device,
             vk::SamplerAddressMode::CLAMP_TO_BORDER,

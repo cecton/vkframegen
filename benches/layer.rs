@@ -23,11 +23,15 @@ fn layer_helpers(c: &mut Criterion) {
     });
     group.bench_function("config_read", |b| b.iter(layer::read));
     group.bench_function("env_disabled", |b| b.iter(hooks::env_disabled));
-    group.bench_function("rate_limit", |b| b.iter(|| hooks::rate_limit(black_box("bench"), 5)));
+    group.bench_function("rate_limit", |b| {
+        b.iter(|| hooks::rate_limit(black_box("bench"), 5))
+    });
     group.bench_function("rate_limit_success", |b| {
         b.iter(|| hooks::rate_limit_success(black_box("bench")));
     });
-    group.bench_function("log_filtered", |b| b.iter(|| log_debug!("bench {}", black_box(1))));
+    group.bench_function("log_filtered", |b| {
+        b.iter(|| log_debug!("bench {}", black_box(1)))
+    });
     group.finish();
 }
 

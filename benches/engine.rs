@@ -13,13 +13,19 @@ use vkframegen_x2::fgi::{self, FdClaim};
 
 const FIRST_DEVICE: u64 = 0x1463_ABAC;
 const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
-const RESOLUTIONS: [(&str, u32, u32); 3] =
-    [("1080p", 1920, 1080), ("1440p", 2560, 1440), ("2160p", 3840, 2160)];
+const RESOLUTIONS: [(&str, u32, u32); 3] = [
+    ("1080p", 1920, 1080),
+    ("1440p", 2560, 1440),
+    ("2160p", 3840, 2160),
+];
 /// user-facing VKFRAMEGEN_FLOW_SCALE values; the engine takes the inverse
 const FLOW_SCALES: [f32; 2] = [1.0, 0.5];
 
 fn extent(w: u32, h: u32) -> vk::Extent2D {
-    vk::Extent2D { width: w, height: h }
+    vk::Extent2D {
+        width: w,
+        height: h,
+    }
 }
 
 fn present(id: i32) {
@@ -51,7 +57,8 @@ fn engine(c: &mut Criterion) {
         // present thread pays for recording + submitting the engine work.
         let mut group = c.benchmark_group(format!("engine/cpu_record_submit/flow{flow_scale}"));
         for (name, w, h) in RESOLUTIONS {
-            let id = fgi::create_context(None, None, Vec::new(), extent(w, h), FORMAT).expect("context");
+            let id =
+                fgi::create_context(None, None, Vec::new(), extent(w, h), FORMAT).expect("context");
             group.bench_function(BenchmarkId::from_parameter(name), |b| {
                 b.iter_custom(|iters| {
                     let mut total = Duration::ZERO;
@@ -73,7 +80,8 @@ fn engine(c: &mut Criterion) {
         let mut group = c.benchmark_group(format!("engine/gpu_frame/flow{flow_scale}"));
         group.sample_size(30);
         for (name, w, h) in RESOLUTIONS {
-            let id = fgi::create_context(None, None, Vec::new(), extent(w, h), FORMAT).expect("context");
+            let id =
+                fgi::create_context(None, None, Vec::new(), extent(w, h), FORMAT).expect("context");
             group.bench_function(BenchmarkId::from_parameter(name), |b| {
                 b.iter_custom(|iters| {
                     fgi::wait_idle().expect("wait_idle");
@@ -100,7 +108,8 @@ fn engine(c: &mut Criterion) {
     for (name, w, h) in RESOLUTIONS {
         group.bench_function(BenchmarkId::from_parameter(name), |b| {
             b.iter(|| {
-                let id = fgi::create_context(None, None, Vec::new(), extent(w, h), FORMAT).expect("context");
+                let id = fgi::create_context(None, None, Vec::new(), extent(w, h), FORMAT)
+                    .expect("context");
                 fgi::delete_context(id).expect("delete");
             });
         });

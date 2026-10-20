@@ -18,10 +18,16 @@ fn engine_instance_guard_scopes_disable() {
         assert_eq!(std::env::var("VKFRAMEGEN_DISABLE").as_deref(), Ok("1"));
     }
     assert!(!env_disabled());
-    assert!(std::env::var_os("VKFRAMEGEN_DISABLE").is_none(), "guard left the variable set");
+    assert!(
+        std::env::var_os("VKFRAMEGEN_DISABLE").is_none(),
+        "guard left the variable set"
+    );
 
     unsafe { std::env::set_var("VKFRAMEGEN_DISABLE", "1") };
-    assert!(!env_disabled(), "hooks must not read the environment per call");
+    assert!(
+        !env_disabled(),
+        "hooks must not read the environment per call"
+    );
 
     // a pre-existing value is restored as it was, not removed or forced to 1
     unsafe { std::env::set_var("VKFRAMEGEN_DISABLE", "0") };

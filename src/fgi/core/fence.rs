@@ -1,7 +1,7 @@
 use ash::vk;
 use ash::vk::Handle as _;
 
-use crate::fgi::core::{handle, Handle};
+use crate::fgi::core::{Handle, handle};
 use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
@@ -62,7 +62,13 @@ impl Fence {
         let mut fence = self.handle();
         // invariant: fn pointer validated via need(); out-pointer local; handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe {
-            wait_for_fences(device.handle(), 1, &mut fence as *mut vk::Fence, vk::TRUE, timeout)
+            wait_for_fences(
+                device.handle(),
+                1,
+                &mut fence as *mut vk::Fence,
+                vk::TRUE,
+                timeout,
+            )
         };
         if res != vk::Result::SUCCESS && res != vk::Result::TIMEOUT {
             return Err(VulkanError::new(res, "Unable to wait for fence"));

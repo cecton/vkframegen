@@ -186,7 +186,6 @@ mod tests {
             assert!(entry(&name).is_some(), "{name} has no entry point");
         }
     }
-
 }
 
 /// Every shader name the engine can load, in the order the tables list them.
@@ -225,7 +224,12 @@ mod reflect {
 
     /// binding -> descriptor type for every decorated resource variable
     fn reflect(blob: &[u8]) -> BTreeMap<u32, D> {
-        let words: Vec<u32> = blob.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
+        let words: Vec<u32> = blob
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect();
         let mut bindings = HashMap::new();
         let mut sets = HashMap::new();
         let mut types: HashMap<u32, (u16, Vec<u32>)> = HashMap::new();
@@ -285,10 +289,19 @@ mod reflect {
         let mut errs: Vec<String> = got
             .iter()
             .filter(|&(&b, &ty)| want.get(b as usize) != Some(&ty))
-            .map(|(b, ty)| format!("{name}: binding {b} is {ty:?} in SPIR-V, table has {:?}", want.get(*b as usize)))
+            .map(|(b, ty)| {
+                format!(
+                    "{name}: binding {b} is {ty:?} in SPIR-V, table has {:?}",
+                    want.get(*b as usize)
+                )
+            })
             .collect();
         if got.len() != want.len() {
-            errs.push(format!("{name}: SPIR-V declares {} bindings, table {}", got.len(), want.len()));
+            errs.push(format!(
+                "{name}: SPIR-V declares {} bindings, table {}",
+                got.len(),
+                want.len()
+            ));
         }
         errs
     }
@@ -297,7 +310,11 @@ mod reflect {
     fn descriptor_tables_match_spirv() {
         use crate::fgi::pass::{alpha, beta, delta, gamma, generate, mipmaps};
         let mut errs = check("mipmaps", MIPMAPS, mipmaps::mipmaps_shader_table());
-        errs.extend(check("generate", GENERATE, generate::generate_shader_table()));
+        errs.extend(check(
+            "generate",
+            GENERATE,
+            generate::generate_shader_table(),
+        ));
         for (i, b) in ALPHA.iter().enumerate() {
             errs.extend(check(&format!("alpha{i}"), b, alpha::alpha_shader_table(i)));
         }
@@ -324,7 +341,9 @@ mod reflect {
             let got = entries(bytes);
             let want = entry(&name).expect("entry point for a listed name");
             if got != [want.to_string_lossy().into_owned()] {
-                errs.push(format!("{name}: module declares {got:?}, table has {want:?}"));
+                errs.push(format!(
+                    "{name}: module declares {got:?}, table has {want:?}"
+                ));
             }
         }
         assert!(errs.is_empty(), "{}", errs.join("\n"));

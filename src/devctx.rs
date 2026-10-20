@@ -35,10 +35,8 @@ type PfnGetPdSurfaceCaps = unsafe extern "system" fn(
     vk::SurfaceKHR,
     *mut vk::SurfaceCapabilitiesKHR,
 ) -> vk::Result;
-type PfnGipa = unsafe extern "system" fn(
-    vk::Instance,
-    *const std::ffi::c_char,
-) -> *const std::ffi::c_void;
+type PfnGipa =
+    unsafe extern "system" fn(vk::Instance, *const std::ffi::c_char) -> *const std::ffi::c_void;
 
 static GLOBAL_PD_QUEUE_PROPS: OnceLock<usize> = OnceLock::new();
 static GLOBAL_PD_PROPS: OnceLock<usize> = OnceLock::new();
@@ -74,9 +72,7 @@ pub unsafe fn capture_pd_fns(gipa_addr: usize, instance: vk::Instance) {
     if gipa_addr == 0 || instance.as_raw() == 0 {
         return;
     }
-    let gipa: PfnGipa = unsafe {
-        std::mem::transmute::<usize, PfnGipa>(gipa_addr)
-    };
+    let gipa: PfnGipa = unsafe { std::mem::transmute::<usize, PfnGipa>(gipa_addr) };
 
     if let Some(f) = resolve_gipa::<PfnGetPdQueueProps>(
         gipa,
@@ -85,7 +81,8 @@ pub unsafe fn capture_pd_fns(gipa_addr: usize, instance: vk::Instance) {
     ) {
         let _ = GLOBAL_PD_QUEUE_PROPS.set(f as usize);
     }
-    if let Some(f) = resolve_gipa::<PfnGetPdProps>(gipa, instance, "vkGetPhysicalDeviceProperties") {
+    if let Some(f) = resolve_gipa::<PfnGetPdProps>(gipa, instance, "vkGetPhysicalDeviceProperties")
+    {
         let _ = GLOBAL_PD_PROPS.set(f as usize);
     }
     if let Some(f) =
@@ -111,14 +108,19 @@ pub fn max_image_count(pd: vk::PhysicalDevice, surface: vk::SurfaceKHR) -> Optio
     if f_addr == 0 || surface.as_raw() == 0 {
         return None;
     }
-    let f: PfnGetPdSurfaceCaps = unsafe { std::mem::transmute_copy::<usize, PfnGetPdSurfaceCaps>(&f_addr) };
+    let f: PfnGetPdSurfaceCaps =
+        unsafe { std::mem::transmute_copy::<usize, PfnGetPdSurfaceCaps>(&f_addr) };
     let mut caps = vk::SurfaceCapabilitiesKHR::default();
     let res = unsafe { f(pd, surface, &mut caps) };
     if res != vk::Result::SUCCESS {
         crate::log_debug!("devctx: surface caps query failed: {res:?}; no clamp");
         return None;
     }
-    Some(if caps.max_image_count == 0 { 999 } else { caps.max_image_count })
+    Some(if caps.max_image_count == 0 {
+        999
+    } else {
+        caps.max_image_count
+    })
 }
 
 fn missing_instance_resolver(res: &str) -> VulkanError {
@@ -130,7 +132,9 @@ fn missing_instance_resolver(res: &str) -> VulkanError {
 
 pub fn pd_queue_family_props(pd: vk::PhysicalDevice) -> Result<Vec<vk::QueueFamilyProperties>> {
     let Some(get_queue_props) = resolve_global::<PfnGetPdQueueProps>(&GLOBAL_PD_QUEUE_PROPS) else {
-        return Err(missing_instance_resolver("vkGetPhysicalDeviceQueueFamilyProperties"));
+        return Err(missing_instance_resolver(
+            "vkGetPhysicalDeviceQueueFamilyProperties",
+        ));
     };
     let mut count: u32 = 0;
     unsafe { get_queue_props(pd, &mut count, std::ptr::null_mut()) };
@@ -152,7 +156,9 @@ pub fn pd_props(pd: vk::PhysicalDevice) -> Result<vk::PhysicalDeviceProperties> 
 
 pub fn pd_mem_props(pd: vk::PhysicalDevice) -> Result<vk::PhysicalDeviceMemoryProperties> {
     let Some(get_mem_props) = resolve_global::<PfnGetPdMemProps>(&GLOBAL_PD_MEM_PROPS) else {
-        return Err(missing_instance_resolver("vkGetPhysicalDeviceMemoryProperties"));
+        return Err(missing_instance_resolver(
+            "vkGetPhysicalDeviceMemoryProperties",
+        ));
     };
     let mut mem_props = vk::PhysicalDeviceMemoryProperties::default();
     unsafe { get_mem_props(pd, &mut mem_props) };
@@ -162,7 +168,11 @@ pub fn pd_mem_props(pd: vk::PhysicalDevice) -> Result<vk::PhysicalDeviceMemoryPr
 pub fn device_uuid_for(pd: vk::PhysicalDevice) -> Result<u64> {
     let props = pd_props(pd)?;
     let uuid = device_uuid(props.vendor_id, props.device_id);
-    log_debug!("devctx: uuid={uuid:#x} from vendor={:#x} device={:#x}", props.vendor_id, props.device_id);
+    log_debug!(
+        "devctx: uuid={uuid:#x} from vendor={:#x} device={:#x}",
+        props.vendor_id,
+        props.device_id
+    );
     Ok(uuid)
 }
 
@@ -174,11 +184,7 @@ pub fn find_graphics_family(
 ) -> Option<u32> {
     for info in enabled_infos {
         let idx = info.queue_family_index as usize;
-        if idx < families.len()
-            && families[idx]
-                .queue_flags
-                .contains(vk::QueueFlags::GRAPHICS)
-        {
+        if idx < families.len() && families[idx].queue_flags.contains(vk::QueueFlags::GRAPHICS) {
             return Some(info.queue_family_index);
         }
     }
@@ -287,7 +293,10 @@ mod tests {
 
     #[test]
     fn uuid_composes_vendor_and_device() {
-        assert_eq!(device_uuid(0x1463, 0xABAC), (u64::from(0x1463_u32) << 32) | u64::from(0xABAC_u32));
+        assert_eq!(
+            device_uuid(0x1463, 0xABAC),
+            (u64::from(0x1463_u32) << 32) | u64::from(0xABAC_u32)
+        );
     }
 
     #[test]

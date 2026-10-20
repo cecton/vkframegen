@@ -31,11 +31,7 @@ fn main() -> ExitCode {
         },
         Some("transpile") => {
             let root = root();
-            transpile::transpile(
-                &root,
-                &root.join(FIXTURES),
-                &root.join("shaders/fgi/src"),
-            )
+            transpile::transpile(&root, &root.join(FIXTURES), &root.join("shaders/fgi/src"))
         }
         _ => {
             eprintln!("{USAGE}");
@@ -114,7 +110,9 @@ fn shaders_check(root: &Path) -> Result<(), String> {
         .collect::<Vec<_>>();
     for name in committed {
         if !built.contains(&name) {
-            stale.push(format!("{SHIPPED}/{name} has no entry point in shaders/fgi"));
+            stale.push(format!(
+                "{SHIPPED}/{name} has no entry point in shaders/fgi"
+            ));
         }
     }
     if stale.is_empty() {

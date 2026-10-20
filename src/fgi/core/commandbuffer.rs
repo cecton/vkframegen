@@ -1,15 +1,15 @@
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use ash::vk;
 use ash::vk::Handle as _;
 
-use crate::fgi::core::{handle, CommandBufferState, Handle};
-use crate::fgi::device::Device;
-use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::core::commandpool::CommandPool;
 use crate::fgi::core::fence::Fence;
 use crate::fgi::core::semaphore::Semaphore;
+use crate::fgi::core::{CommandBufferState, Handle, handle};
+use crate::fgi::device::Device;
+use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
 
 /// Command buffer wrapper, C++-reference mirror, with the
@@ -30,11 +30,7 @@ impl CommandBuffer {
             posts.allocate_command_buffers,
             "vkAllocateCommandBuffers",
         )?;
-        let free_command_buffers = need(
-            posts,
-            posts.free_command_buffers,
-            "vkFreeCommandBuffers",
-        )?;
+        let free_command_buffers = need(posts, posts.free_command_buffers, "vkFreeCommandBuffers")?;
         let dev = device.handle();
         let pool_handle = pool.handle();
 
@@ -63,7 +59,9 @@ impl CommandBuffer {
                 // vkFreeCommandBuffers to see a valid pool.
                 let mut local = cb;
                 // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
-                unsafe { free_command_buffers(dev, pool_handle, 1, &mut local as *mut vk::CommandBuffer) };
+                unsafe {
+                    free_command_buffers(dev, pool_handle, 1, &mut local as *mut vk::CommandBuffer)
+                };
             }),
         })
     }
@@ -89,7 +87,10 @@ impl CommandBuffer {
         if self.state() != CommandBufferState::Empty {
             return Err(VulkanError::new(
                 vk::Result::ERROR_UNKNOWN,
-                format!("Command buffer is not in Empty state (is {:?})", self.state()),
+                format!(
+                    "Command buffer is not in Empty state (is {:?})",
+                    self.state()
+                ),
             ));
         }
         let begin_command_buffer = need(
@@ -116,7 +117,10 @@ impl CommandBuffer {
         if self.state() != CommandBufferState::Recording {
             return Err(VulkanError::new(
                 vk::Result::ERROR_UNKNOWN,
-                format!("Command buffer is not in Recording state (is {:?})", self.state()),
+                format!(
+                    "Command buffer is not in Recording state (is {:?})",
+                    self.state()
+                ),
             ));
         }
         let cmd_dispatch = need(&self.posts, self.posts.cmd_dispatch, "vkCmdDispatch")?;
@@ -129,10 +133,17 @@ impl CommandBuffer {
         if self.state() != CommandBufferState::Recording {
             return Err(VulkanError::new(
                 vk::Result::ERROR_UNKNOWN,
-                format!("Command buffer is not in Recording state (is {:?})", self.state()),
+                format!(
+                    "Command buffer is not in Recording state (is {:?})",
+                    self.state()
+                ),
             ));
         }
-        let end_command_buffer = need(&self.posts, self.posts.end_command_buffer, "vkEndCommandBuffer")?;
+        let end_command_buffer = need(
+            &self.posts,
+            self.posts.end_command_buffer,
+            "vkEndCommandBuffer",
+        )?;
         // invariant: fn pointer validated via need(); handle/pointer parameters are freshly created locals valid for the duration of this call.
         let res = unsafe { end_command_buffer(self.handle()) };
         if res != vk::Result::SUCCESS {
@@ -157,18 +168,16 @@ impl CommandBuffer {
         if self.state() != CommandBufferState::Full {
             return Err(VulkanError::new(
                 vk::Result::ERROR_UNKNOWN,
-                format!("Command buffer is not in Full state (is {:?})", self.state()),
+                format!(
+                    "Command buffer is not in Full state (is {:?})",
+                    self.state()
+                ),
             ));
         }
         let queue_submit = need(&self.posts, self.posts.queue_submit, "vkQueueSubmit")?;
-        let wait_handles: Vec<vk::Semaphore> = wait_semaphores
-            .iter()
-            .map(|s| s.handle())
-            .collect();
-        let signal_handles: Vec<vk::Semaphore> = signal_semaphores
-            .iter()
-            .map(|s| s.handle())
-            .collect();
+        let wait_handles: Vec<vk::Semaphore> = wait_semaphores.iter().map(|s| s.handle()).collect();
+        let signal_handles: Vec<vk::Semaphore> =
+            signal_semaphores.iter().map(|s| s.handle()).collect();
         let wait_stages = vec![vk::PipelineStageFlags::TOP_OF_PIPE; wait_handles.len()];
 
         let mut timeline_info = vk::TimelineSemaphoreSubmitInfo::default();

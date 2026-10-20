@@ -10,7 +10,7 @@ use crate::fgi::core::image::Image;
 use crate::fgi::core::pipeline::Pipeline;
 use crate::fgi::core::sampler::Sampler;
 use crate::fgi::core::shadermodule::ShaderModule;
-use crate::fgi::core::{handle, Handle};
+use crate::fgi::core::{Handle, handle};
 use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
@@ -24,18 +24,18 @@ pub struct DescriptorSet {
 }
 
 impl DescriptorSet {
-    pub fn new(device: &Device, pool: &DescriptorPool, shader_module: &ShaderModule) -> Result<Self> {
+    pub fn new(
+        device: &Device,
+        pool: &DescriptorPool,
+        shader_module: &ShaderModule,
+    ) -> Result<Self> {
         let posts = device.posts();
         let allocate_descriptor_sets = need(
             posts,
             posts.allocate_descriptor_sets,
             "vkAllocateDescriptorSets",
         )?;
-        let free_descriptor_sets = need(
-            posts,
-            posts.free_descriptor_sets,
-            "vkFreeDescriptorSets",
-        )?;
+        let free_descriptor_sets = need(posts, posts.free_descriptor_sets, "vkFreeDescriptorSets")?;
         let dev = device.handle();
         let pool_handle = pool.handle();
         // invariant: keep-alive capture — `pool_shared` is the pool's own
@@ -148,11 +148,7 @@ pub struct DescriptorSetUpdateBuilder {
 }
 
 impl DescriptorSetUpdateBuilder {
-    fn new(
-        posts: Arc<crate::fgi::forward::Posts>,
-        device: &Device,
-        set: DescriptorSet,
-    ) -> Self {
+    fn new(posts: Arc<crate::fgi::forward::Posts>, device: &Device, set: DescriptorSet) -> Self {
         Self {
             posts,
             device: device.handle(),
@@ -238,8 +234,7 @@ impl DescriptorSetUpdateBuilder {
         let dst_set = self.set.handle();
 
         // Pass 1: materialize every descriptor info into stable locals.
-        let mut image_infos: Vec<vk::DescriptorImageInfo> =
-            Vec::with_capacity(self.entries.len());
+        let mut image_infos: Vec<vk::DescriptorImageInfo> = Vec::with_capacity(self.entries.len());
         let mut buffer_infos: Vec<vk::DescriptorBufferInfo> =
             Vec::with_capacity(self.entries.len());
         let mut info_slots: Vec<InfoSlot> = Vec::with_capacity(self.entries.len());
@@ -287,12 +282,14 @@ impl DescriptorSetUpdateBuilder {
             .enumerate()
             .map(|(binding, ((ty, _entry), slot))| {
                 let (p_image_info, p_buffer_info) = match slot {
-                    InfoSlot::Image(i) => {
-                        (std::ptr::from_ref(&image_infos[*i]).cast(), std::ptr::null())
-                    }
-                    InfoSlot::Buffer(i) => {
-                        (std::ptr::null(), std::ptr::from_ref(&buffer_infos[*i]).cast())
-                    }
+                    InfoSlot::Image(i) => (
+                        std::ptr::from_ref(&image_infos[*i]).cast(),
+                        std::ptr::null(),
+                    ),
+                    InfoSlot::Buffer(i) => (
+                        std::ptr::null(),
+                        std::ptr::from_ref(&buffer_infos[*i]).cast(),
+                    ),
                 };
                 vk::WriteDescriptorSet {
                     dst_set,

@@ -61,22 +61,17 @@ pub fn swap_ok(res: vk::Result) -> Result<()> {
 
 /// Unwrap a slot semaphore handle loudly: a missing slot would silently
 /// submit/present a NULL semaphore (host-visible UB), so it is a hard error.
-pub fn unwrap_sema(
-    slot: &Option<mini::Semaphore>,
-    what: &'static str,
-) -> Result<vk::Semaphore> {
-    slot.as_ref()
-        .map(|s| s.handle())
-        .ok_or_else(|| {
-            let e = VulkanError::new(
-                vk::Result::ERROR_INITIALIZATION_FAILED,
-                format!("swapctx: {what} semaphore handle missing"),
-            );
-            if rate_limit("swapctx.missing_sema", 5) {
-                log_error!("{e}");
-            }
-            e
-        })
+pub fn unwrap_sema(slot: &Option<mini::Semaphore>, what: &'static str) -> Result<vk::Semaphore> {
+    slot.as_ref().map(|s| s.handle()).ok_or_else(|| {
+        let e = VulkanError::new(
+            vk::Result::ERROR_INITIALIZATION_FAILED,
+            format!("swapctx: {what} semaphore handle missing"),
+        );
+        if rate_limit("swapctx.missing_sema", 5) {
+            log_error!("{e}");
+        }
+        e
+    })
 }
 
 type OptSem = Option<mini::Semaphore>;
@@ -310,7 +305,13 @@ impl SwapState {
         present_idx: u32,
     ) -> Result<vk::Result> {
         unsafe {
-            self.present_with(p_next, queue, game_render_semaphores, present_idx, engine::present_context)
+            self.present_with(
+                p_next,
+                queue,
+                game_render_semaphores,
+                present_idx,
+                engine::present_context,
+            )
         }
     }
 
@@ -350,22 +351,23 @@ impl SwapState {
                 "swapctx: presentIdx {present_idx} out of range ({})",
                 self.swapchain_images.len()
             );
-            return Err(VulkanError::new(vk::Result::ERROR_UNKNOWN, "present index out of range"));
+            return Err(VulkanError::new(
+                vk::Result::ERROR_UNKNOWN,
+                "present index out of range",
+            ));
         }
         let dst = if feed_slot(frame_idx) == 0 {
             self.frame_0.handle()
         } else {
             self.frame_1.handle()
         };
-        let out_handles: Vec<vk::Image> =
-            self.out_n.iter().map(|img| img.handle()).collect();
+        let out_handles: Vec<vk::Image> = self.out_n.iter().map(|img| img.handle()).collect();
         let images_len = self.swapchain_images.len() as u32;
 
         // 1. copy swapchain image to frame_0/frame_1
         let mut pre_copy_semaphore_fd: RawFd = -1;
-        self.pass_infos[si].pre_copy_semaphores[0] = Some(
-            unsafe { mini::Semaphore::export(next, device, &mut pre_copy_semaphore_fd) }?,
-        );
+        self.pass_infos[si].pre_copy_semaphores[0] =
+            Some(unsafe { mini::Semaphore::export(next, device, &mut pre_copy_semaphore_fd) }?);
         // fd hygiene: every exported fd is claimed the moment it exists, so
         // any early return before the engine import closes it exactly once
         // (the import consumes it: driver closes on success, the import
@@ -395,7 +397,9 @@ impl SwapState {
         pre_copy_buf.end()?;
 
         let prev_pre_copy_semaphore = prev_si.and_then(|idx| {
-            self.pass_infos[idx].pre_copy_semaphores[1].as_ref().map(|s| s.handle())
+            self.pass_infos[idx].pre_copy_semaphores[1]
+                .as_ref()
+                .map(|s| s.handle())
         });
         let waits = pre_copy_waits(game_render_semaphores, frame_idx, prev_pre_copy_semaphore);
         let signal0 = unwrap_sema(
@@ -435,10 +439,8 @@ impl SwapState {
                 ));
             };
             let mut image_idx: u32 = 0;
-            let acquire_sema = unwrap_sema(
-                &self.pass_infos[si].acquire_semaphores[i],
-                "acquire wait",
-            )?;
+            let acquire_sema =
+                unwrap_sema(&self.pass_infos[si].acquire_semaphores[i], "acquire wait")?;
             let ares = unsafe {
                 acquire_next_image(
                     device,
@@ -453,11 +455,16 @@ impl SwapState {
                 if rate_limit("swapctx.acquire_failed", 5) {
                     log_error!("swapctx: vkAcquireNextImageKHR failed: {ares:?}");
                 }
-                return Err(VulkanError::new(ares, "Failed to acquire next swapchain image"));
+                return Err(VulkanError::new(
+                    ares,
+                    "Failed to acquire next swapchain image",
+                ));
             }
             if image_idx >= images_len {
                 if rate_limit("swapctx.acquire_idx_range", 5) {
-                    log_error!("swapctx: acquired image idx {image_idx} out of range ({images_len})");
+                    log_error!(
+                        "swapctx: acquired image idx {image_idx} out of range ({images_len})"
+                    );
                 }
                 return Err(VulkanError::new(
                     vk::Result::ERROR_UNKNOWN,
@@ -470,8 +477,7 @@ impl SwapState {
                 Some(unsafe { mini::Semaphore::plain(next, device) }?);
             self.pass_infos[si].prev_post_copy_semaphores[i] =
                 Some(unsafe { mini::Semaphore::plain(next, device) }?);
-            let post_copy_buf =
-                unsafe { mini::CommandBuffer::new(next, device, &self.cmd_pool) }?;
+            let post_copy_buf = unsafe { mini::CommandBuffer::new(next, device, &self.cmd_pool) }?;
             post_copy_buf.begin()?;
 
             let dst_image = self.swapchain_images[image_idx as usize];
@@ -588,7 +594,10 @@ impl SwapState {
         }
 
         self.frame_idx.store(frame_idx + 1, Ordering::Relaxed);
-        log_debug!("swapctx: present ok res={res:?} next frame_idx={}", frame_idx + 1);
+        log_debug!(
+            "swapctx: present ok res={res:?} next frame_idx={}",
+            frame_idx + 1
+        );
         Ok(res)
     }
 }
@@ -609,10 +618,22 @@ mod tests {
 
         #[derive(Debug, Clone, PartialEq)]
         enum Ev {
-            Submit { waits: Vec<u64>, signals: Vec<u64> },
-            Engine { in_sem: Option<u64>, out_sems: Vec<u64> },
-            Acquire { signal: u64 },
-            Present { waits: Vec<u64>, image: u32, app_pnext: bool },
+            Submit {
+                waits: Vec<u64>,
+                signals: Vec<u64>,
+            },
+            Engine {
+                in_sem: Option<u64>,
+                out_sems: Vec<u64>,
+            },
+            Acquire {
+                signal: u64,
+            },
+            Present {
+                waits: Vec<u64>,
+                image: u32,
+                app_pnext: bool,
+            },
         }
 
         const GAME_SEM: u64 = 0x77;
@@ -644,7 +665,10 @@ mod tests {
             if n == 0 {
                 return Vec::new();
             }
-            unsafe { std::slice::from_raw_parts(p, n as usize) }.iter().map(|s| s.as_raw()).collect()
+            unsafe { std::slice::from_raw_parts(p, n as usize) }
+                .iter()
+                .map(|s| s.as_raw())
+                .collect()
         }
 
         /// Per-test-thread marker directory: exported fds point at files in
@@ -664,7 +688,9 @@ mod tests {
                 *e.borrow_mut() += 1;
                 *e.borrow()
             });
-            std::fs::File::create(dir.join(format!("sem{n}"))).unwrap().into_raw_fd()
+            std::fs::File::create(dir.join(format!("sem{n}")))
+                .unwrap()
+                .into_raw_fd()
         }
         fn open_marked() -> usize {
             let dir = marker_dir();
@@ -683,30 +709,62 @@ mod tests {
                 *e.borrow_mut() += 1;
                 *e.borrow()
             });
-            std::fs::File::create(dir.join(format!("mem{n}"))).unwrap().into_raw_fd()
+            std::fs::File::create(dir.join(format!("mem{n}")))
+                .unwrap()
+                .into_raw_fd()
         }
 
-        unsafe extern "system" fn create_semaphore(_: vk::Device, _: *const vk::SemaphoreCreateInfo<'_>, _: *const vk::AllocationCallbacks<'_>, out: *mut vk::Semaphore) -> vk::Result {
+        unsafe extern "system" fn create_semaphore(
+            _: vk::Device,
+            _: *const vk::SemaphoreCreateInfo<'_>,
+            _: *const vk::AllocationCallbacks<'_>,
+            out: *mut vk::Semaphore,
+        ) -> vk::Result {
             unsafe { *out = vk::Semaphore::from_raw(fresh()) };
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn destroy_semaphore(_: vk::Device, _: vk::Semaphore, _: *const vk::AllocationCallbacks<'_>) {}
-        unsafe extern "system" fn get_semaphore_fd(_: vk::Device, info: *const vk::SemaphoreGetFdInfoKHR<'_>, fd: *mut i32) -> vk::Result {
+        unsafe extern "system" fn destroy_semaphore(
+            _: vk::Device,
+            _: vk::Semaphore,
+            _: *const vk::AllocationCallbacks<'_>,
+        ) {
+        }
+        unsafe extern "system" fn get_semaphore_fd(
+            _: vk::Device,
+            info: *const vk::SemaphoreGetFdInfoKHR<'_>,
+            fd: *mut i32,
+        ) -> vk::Result {
             let call = EXPORTED.with(|e| *e.borrow()) + 1;
             if FAIL_FD_AT.with(|f| *f.borrow()) == call {
                 return vk::Result::ERROR_OUT_OF_HOST_MEMORY;
             }
             let f = marked_fd();
-            FD_SEM.with(|m| m.borrow_mut().insert(f, unsafe { (*info).semaphore.as_raw() }));
+            FD_SEM.with(|m| {
+                m.borrow_mut()
+                    .insert(f, unsafe { (*info).semaphore.as_raw() })
+            });
             unsafe { *fd = f };
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn allocate_cmd(_: vk::Device, _: *const vk::CommandBufferAllocateInfo<'_>, out: *mut vk::CommandBuffer) -> vk::Result {
+        unsafe extern "system" fn allocate_cmd(
+            _: vk::Device,
+            _: *const vk::CommandBufferAllocateInfo<'_>,
+            out: *mut vk::CommandBuffer,
+        ) -> vk::Result {
             unsafe { *out = vk::CommandBuffer::from_raw(fresh()) };
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn free_cmd(_: vk::Device, _: vk::CommandPool, _: u32, _: *const vk::CommandBuffer) {}
-        unsafe extern "system" fn begin_cmd(_: vk::CommandBuffer, _: *const vk::CommandBufferBeginInfo<'_>) -> vk::Result {
+        unsafe extern "system" fn free_cmd(
+            _: vk::Device,
+            _: vk::CommandPool,
+            _: u32,
+            _: *const vk::CommandBuffer,
+        ) {
+        }
+        unsafe extern "system" fn begin_cmd(
+            _: vk::CommandBuffer,
+            _: *const vk::CommandBufferBeginInfo<'_>,
+        ) -> vk::Result {
             vk::Result::SUCCESS
         }
         unsafe extern "system" fn end_cmd(_: vk::CommandBuffer) -> vk::Result {
@@ -715,9 +773,36 @@ mod tests {
         unsafe extern "system" fn set_loader_data(_: vk::Device, _: *mut c_void) -> vk::Result {
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn barrier(_: vk::CommandBuffer, _: vk::PipelineStageFlags, _: vk::PipelineStageFlags, _: vk::DependencyFlags, _: u32, _: *const vk::MemoryBarrier<'_>, _: u32, _: *const vk::BufferMemoryBarrier<'_>, _: u32, _: *const vk::ImageMemoryBarrier<'_>) {}
-        unsafe extern "system" fn blit(_: vk::CommandBuffer, _: vk::Image, _: vk::ImageLayout, _: vk::Image, _: vk::ImageLayout, _: u32, _: *const vk::ImageBlit, _: vk::Filter) {}
-        unsafe extern "system" fn queue_submit(_: vk::Queue, _: u32, s: *const vk::SubmitInfo<'_>, _: vk::Fence) -> vk::Result {
+        unsafe extern "system" fn barrier(
+            _: vk::CommandBuffer,
+            _: vk::PipelineStageFlags,
+            _: vk::PipelineStageFlags,
+            _: vk::DependencyFlags,
+            _: u32,
+            _: *const vk::MemoryBarrier<'_>,
+            _: u32,
+            _: *const vk::BufferMemoryBarrier<'_>,
+            _: u32,
+            _: *const vk::ImageMemoryBarrier<'_>,
+        ) {
+        }
+        unsafe extern "system" fn blit(
+            _: vk::CommandBuffer,
+            _: vk::Image,
+            _: vk::ImageLayout,
+            _: vk::Image,
+            _: vk::ImageLayout,
+            _: u32,
+            _: *const vk::ImageBlit,
+            _: vk::Filter,
+        ) {
+        }
+        unsafe extern "system" fn queue_submit(
+            _: vk::Queue,
+            _: u32,
+            s: *const vk::SubmitInfo<'_>,
+            _: vk::Fence,
+        ) -> vk::Result {
             let s = unsafe { &*s };
             record(Ev::Submit {
                 waits: raws(s.p_wait_semaphores, s.wait_semaphore_count),
@@ -725,12 +810,24 @@ mod tests {
             });
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn acquire(_: vk::Device, _: vk::SwapchainKHR, _: u64, sem: vk::Semaphore, _: vk::Fence, idx: *mut u32) -> vk::Result {
+        unsafe extern "system" fn acquire(
+            _: vk::Device,
+            _: vk::SwapchainKHR,
+            _: u64,
+            sem: vk::Semaphore,
+            _: vk::Fence,
+            idx: *mut u32,
+        ) -> vk::Result {
             unsafe { *idx = ACQUIRED_IMAGE };
-            record(Ev::Acquire { signal: sem.as_raw() });
+            record(Ev::Acquire {
+                signal: sem.as_raw(),
+            });
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn queue_present(_: vk::Queue, p: *const vk::PresentInfoKHR<'_>) -> vk::Result {
+        unsafe extern "system" fn queue_present(
+            _: vk::Queue,
+            p: *const vk::PresentInfoKHR<'_>,
+        ) -> vk::Result {
             let p = unsafe { &*p };
             record(Ev::Present {
                 waits: raws(p.p_wait_semaphores, p.wait_semaphore_count),
@@ -739,31 +836,74 @@ mod tests {
             });
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn create_pool(_: vk::Device, _: *const vk::CommandPoolCreateInfo<'_>, _: *const vk::AllocationCallbacks<'_>, out: *mut vk::CommandPool) -> vk::Result {
+        unsafe extern "system" fn create_pool(
+            _: vk::Device,
+            _: *const vk::CommandPoolCreateInfo<'_>,
+            _: *const vk::AllocationCallbacks<'_>,
+            out: *mut vk::CommandPool,
+        ) -> vk::Result {
             unsafe { *out = vk::CommandPool::from_raw(fresh()) };
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn destroy_pool(_: vk::Device, _: vk::CommandPool, _: *const vk::AllocationCallbacks<'_>) {}
-        unsafe extern "system" fn create_image(_: vk::Device, _: *const vk::ImageCreateInfo<'_>, _: *const vk::AllocationCallbacks<'_>, out: *mut vk::Image) -> vk::Result {
+        unsafe extern "system" fn destroy_pool(
+            _: vk::Device,
+            _: vk::CommandPool,
+            _: *const vk::AllocationCallbacks<'_>,
+        ) {
+        }
+        unsafe extern "system" fn create_image(
+            _: vk::Device,
+            _: *const vk::ImageCreateInfo<'_>,
+            _: *const vk::AllocationCallbacks<'_>,
+            out: *mut vk::Image,
+        ) -> vk::Result {
             unsafe { *out = vk::Image::from_raw(fresh()) };
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn destroy_image(_: vk::Device, _: vk::Image, _: *const vk::AllocationCallbacks<'_>) {}
-        unsafe extern "system" fn mem_reqs(_: vk::Device, _: vk::Image, r: *mut vk::MemoryRequirements) {
+        unsafe extern "system" fn destroy_image(
+            _: vk::Device,
+            _: vk::Image,
+            _: *const vk::AllocationCallbacks<'_>,
+        ) {
+        }
+        unsafe extern "system" fn mem_reqs(
+            _: vk::Device,
+            _: vk::Image,
+            r: *mut vk::MemoryRequirements,
+        ) {
             unsafe {
                 (*r).memory_type_bits = 1;
                 (*r).size = 64;
             }
         }
-        unsafe extern "system" fn allocate_memory(_: vk::Device, _: *const vk::MemoryAllocateInfo<'_>, _: *const vk::AllocationCallbacks<'_>, out: *mut vk::DeviceMemory) -> vk::Result {
+        unsafe extern "system" fn allocate_memory(
+            _: vk::Device,
+            _: *const vk::MemoryAllocateInfo<'_>,
+            _: *const vk::AllocationCallbacks<'_>,
+            out: *mut vk::DeviceMemory,
+        ) -> vk::Result {
             unsafe { *out = vk::DeviceMemory::from_raw(fresh()) };
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn bind_image_mem(_: vk::Device, _: vk::Image, _: vk::DeviceMemory, _: u64) -> vk::Result {
+        unsafe extern "system" fn bind_image_mem(
+            _: vk::Device,
+            _: vk::Image,
+            _: vk::DeviceMemory,
+            _: u64,
+        ) -> vk::Result {
             vk::Result::SUCCESS
         }
-        unsafe extern "system" fn free_memory(_: vk::Device, _: vk::DeviceMemory, _: *const vk::AllocationCallbacks<'_>) {}
-        unsafe extern "system" fn get_memory_fd(_: vk::Device, _: *const vk::MemoryGetFdInfoKHR<'_>, fd: *mut i32) -> vk::Result {
+        unsafe extern "system" fn free_memory(
+            _: vk::Device,
+            _: vk::DeviceMemory,
+            _: *const vk::AllocationCallbacks<'_>,
+        ) {
+        }
+        unsafe extern "system" fn get_memory_fd(
+            _: vk::Device,
+            _: *const vk::MemoryGetFdInfoKHR<'_>,
+            fd: *mut i32,
+        ) -> vk::Result {
             let call = MEM_EXPORTED.with(|e| *e.borrow()) + 1;
             if FAIL_MEM_FD_AT.with(|f| *f.borrow()) == call {
                 return vk::Result::ERROR_OUT_OF_HOST_MEMORY;
@@ -816,11 +956,23 @@ mod tests {
 
         fn stub_state() -> SwapState {
             let dev = stub_dev();
-            let extent = vk::Extent2D { width: 8, height: 8 };
+            let extent = vk::Extent2D {
+                width: 8,
+                height: 8,
+            };
             let image = || {
                 let mut fd = -1;
                 let img = unsafe {
-                    mini::Image::export_new(dev.next, dev.device, &dev.pd_mem_props, extent, format_for(false), vk::ImageUsageFlags::TRANSFER_DST, vk::ImageAspectFlags::COLOR, &mut fd)
+                    mini::Image::export_new(
+                        dev.next,
+                        dev.device,
+                        &dev.pd_mem_props,
+                        extent,
+                        format_for(false),
+                        vk::ImageUsageFlags::TRANSFER_DST,
+                        vk::ImageAspectFlags::COLOR,
+                        &mut fd,
+                    )
                 }
                 .unwrap();
                 drop(unsafe { OwnedFd::from_raw_fd(fd) });
@@ -829,7 +981,9 @@ mod tests {
             SwapState {
                 dev,
                 swapchain: vk::SwapchainKHR::from_raw(4),
-                swapchain_images: (0..u64::from(SWAP_IMAGES)).map(|i| vk::Image::from_raw(0x9000 + i)).collect(),
+                swapchain_images: (0..u64::from(SWAP_IMAGES))
+                    .map(|i| vk::Image::from_raw(0x9000 + i))
+                    .collect(),
                 extent,
                 frame_0: image(),
                 frame_1: image(),
@@ -843,7 +997,11 @@ mod tests {
 
         /// Stub engine: consumes the claims exactly like the real import
         /// would and records which semaphores crossed the boundary.
-        fn stub_engine(_: i32, inp: &mut engine::FdClaim, outs: &mut [engine::FdClaim]) -> Result<()> {
+        fn stub_engine(
+            _: i32,
+            inp: &mut engine::FdClaim,
+            outs: &mut [engine::FdClaim],
+        ) -> Result<()> {
             let sem = |c: &mut engine::FdClaim| {
                 let fd = c.take_raw();
                 let s = FD_SEM.with(|m| m.borrow()[&fd]);
@@ -868,17 +1026,40 @@ mod tests {
                 EVS.with(|e| e.borrow_mut().clear());
                 let app_idx = f % SWAP_IMAGES;
                 let res = unsafe {
-                    st.present_with(std::ptr::dangling(), vk::Queue::from_raw(3), &[vk::Semaphore::from_raw(GAME_SEM)], app_idx, stub_engine)
+                    st.present_with(
+                        std::ptr::dangling(),
+                        vk::Queue::from_raw(3),
+                        &[vk::Semaphore::from_raw(GAME_SEM)],
+                        app_idx,
+                        stub_engine,
+                    )
                 };
                 assert_eq!(res.unwrap(), vk::Result::SUCCESS);
                 let ev = EVS.with(|e| e.borrow().clone());
                 let [
-                    Ev::Submit { waits: pre_w, signals: pre_s },
-                    Ev::Engine { in_sem: Some(engine_in), out_sems },
+                    Ev::Submit {
+                        waits: pre_w,
+                        signals: pre_s,
+                    },
+                    Ev::Engine {
+                        in_sem: Some(engine_in),
+                        out_sems,
+                    },
                     Ev::Acquire { signal: acq },
-                    Ev::Submit { waits: post_w, signals: post_s },
-                    Ev::Present { waits: gen_w, image: gen_img, app_pnext: true },
-                    Ev::Present { waits: real_w, image: real_img, app_pnext: false },
+                    Ev::Submit {
+                        waits: post_w,
+                        signals: post_s,
+                    },
+                    Ev::Present {
+                        waits: gen_w,
+                        image: gen_img,
+                        app_pnext: true,
+                    },
+                    Ev::Present {
+                        waits: real_w,
+                        image: real_img,
+                        app_pnext: false,
+                    },
                 ] = ev.as_slice()
                 else {
                     panic!("frame {f}: unexpected call sequence {ev:#?}");
@@ -889,13 +1070,24 @@ mod tests {
                 assert_eq!(pre_w, &want, "frame {f}: pre-copy waits");
                 assert_eq!(pre_s.len(), 2, "frame {f}: pre-copy signals");
                 // 2. engine consumes preCopy[0] (exported), hands back render[0]
-                assert_eq!(*engine_in, pre_s[0], "frame {f}: engine input is preCopy[0]");
+                assert_eq!(
+                    *engine_in, pre_s[0],
+                    "frame {f}: engine input is preCopy[0]"
+                );
                 assert_eq!(out_sems.len(), X2_OUTS);
                 // 3+4. post-copy waits [acquire, render]; signals [postCopy, prevPostCopy]
-                assert_eq!(post_w, &vec![*acq, out_sems[0]], "frame {f}: post-copy waits");
+                assert_eq!(
+                    post_w,
+                    &vec![*acq, out_sems[0]],
+                    "frame {f}: post-copy waits"
+                );
                 assert_eq!(post_s.len(), 2, "frame {f}: post-copy signals");
                 // 5. generated frame: waits postCopy, acquired image, carries app pNext
-                assert_eq!(gen_w, &vec![post_s[0]], "frame {f}: generated present waits");
+                assert_eq!(
+                    gen_w,
+                    &vec![post_s[0]],
+                    "frame {f}: generated present waits"
+                );
                 assert_eq!(*gen_img, ACQUIRED_IMAGE);
                 // 6. real frame: waits prevPostCopy, app's own image index
                 assert_eq!(real_w, &vec![post_s[1]], "frame {f}: real present waits");
@@ -911,16 +1103,44 @@ mod tests {
         fn present_error_path_closes_exported_fds() {
             let mut st = stub_state();
             FAIL_FD_AT.with(|f| *f.borrow_mut() = 2); // pre-copy export ok, render export fails
-            let res = unsafe { st.present_with(std::ptr::dangling(), vk::Queue::from_raw(3), &[], 0, stub_engine) };
+            let res = unsafe {
+                st.present_with(
+                    std::ptr::dangling(),
+                    vk::Queue::from_raw(3),
+                    &[],
+                    0,
+                    stub_engine,
+                )
+            };
             assert!(res.is_err());
-            assert_eq!(EXPORTED.with(|e| *e.borrow()), 1, "one semaphore fd was exported");
-            assert_eq!(open_marked(), 0, "exported semaphore fd still open after error");
+            assert_eq!(
+                EXPORTED.with(|e| *e.borrow()),
+                1,
+                "one semaphore fd was exported"
+            );
+            assert_eq!(
+                open_marked(),
+                0,
+                "exported semaphore fd still open after error"
+            );
             assert_eq!(st.frame_idx(), 0);
         }
 
         fn new_state() -> Result<Arc<Mutex<SwapState>>> {
-            let images = (0..u64::from(SWAP_IMAGES)).map(|i| vk::Image::from_raw(0x9000 + i)).collect();
-            unsafe { SwapState::new(stub_dev(), vk::SwapchainKHR::from_raw(4), vk::Extent2D { width: 8, height: 8 }, images) }
+            let images = (0..u64::from(SWAP_IMAGES))
+                .map(|i| vk::Image::from_raw(0x9000 + i))
+                .collect();
+            unsafe {
+                SwapState::new(
+                    stub_dev(),
+                    vk::SwapchainKHR::from_raw(4),
+                    vk::Extent2D {
+                        width: 8,
+                        height: 8,
+                    },
+                    images,
+                )
+            }
         }
 
         /// A failed feed-image export must close the image fds already
@@ -928,9 +1148,15 @@ mod tests {
         #[test]
         fn new_export_failure_closes_earlier_image_fds() {
             FAIL_MEM_FD_AT.with(|f| *f.borrow_mut() = 2); // frame_0 ok, frame_1 fails
-            let Err(e) = new_state() else { panic!("SwapState::new should have failed") };
+            let Err(e) = new_state() else {
+                panic!("SwapState::new should have failed")
+            };
             assert!(e.msg.starts_with("Failed to obtain sharing fd"), "{e}");
-            assert_eq!(MEM_EXPORTED.with(|e| *e.borrow()), 1, "one image fd was exported");
+            assert_eq!(
+                MEM_EXPORTED.with(|e| *e.borrow()),
+                1,
+                "one image fd was exported"
+            );
             assert_eq!(open_marked(), 0, "exported image fd still open after error");
         }
 
@@ -939,9 +1165,15 @@ mod tests {
         /// unit tests) must close all of them.
         #[test]
         fn new_failure_before_engine_import_closes_all_image_fds() {
-            let Err(e) = new_state() else { panic!("SwapState::new should have failed") };
+            let Err(e) = new_state() else {
+                panic!("SwapState::new should have failed")
+            };
             assert!(e.msg.contains("vkGetPhysicalDeviceProperties"), "{e}");
-            assert_eq!(MEM_EXPORTED.with(|e| *e.borrow()), 2 + X2_OUTS, "every image fd was exported");
+            assert_eq!(
+                MEM_EXPORTED.with(|e| *e.borrow()),
+                2 + X2_OUTS,
+                "every image fd was exported"
+            );
             assert_eq!(open_marked(), 0, "exported image fd still open after error");
         }
     }
