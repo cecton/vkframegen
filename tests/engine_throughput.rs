@@ -1,0 +1,129 @@
+//! Speed guard for the frame-generation engine: one 1080p frame must stay
+//! under a fixed ceiling, so a change that quietly gives up the fast path
+//! fails a test instead of only showing up in a benchmark nobody compares.
+//!
+//! Own test binary: it initializes the process-global engine, which would
+//! race the unit tests' process state, and it needs a GPU.
+//!
+//! Skips itself, with a message, when no usable Vulkan device is available.
+//!
+//! Run: `cargo test --release --test engine_throughput -- --nocapture`
+//!
+//! ## Why a threshold and not a baseline
+//!
+//! Criterion in `benches/engine` compares a run against a saved baseline,
+//! which is the right tool for tuning but needs a human to save the baseline
+//! and interpret the report. This test has to fail on its own, so it states
+//! one generous absolute bound instead: what it needs to catch is a lost fast
+//! path (fused multiply-adds gone, a dispatch size that grew, a cache that
+//! stopped hitting), which moves the number by tens of percent, not by the
+//! few percent of run-to-run noise. The bound is therefore far above the
+//! measured reference and deliberately not tight.
+
+use std::time::{Duration, Instant};
+
+use ash::vk;
+use vkframegen_x2::fgi::{self, FdClaim};
+
+/// The engine's "first usable device" sentinel: no UUID match.
+const FIRST_DEVICE: u64 = 0x1463_ABAC;
+/// The format and size the layer gives the engine for a 1080p output.
+const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
+const WIDTH: u32 = 1920;
+const HEIGHT: u32 = 1080;
+/// Presents timed, after the warm-up: long enough that one scheduling hiccup
+/// cannot dominate the mean, short enough to keep the test around a second.
+const ITERS: u32 = 200;
+const WARMUP: u32 = 30;
+
+/// Ceiling for one generated frame, mean of `ITERS` back-to-back presents.
+///
+/// Reference: ~440 µs on an RX 6900 XT (RADV NAVI21) with the rust-gpu
+/// shaders, ~480 µs with the original `NoContraction` blobs. The bound is
+/// ~60% above the reference on purpose: it has to pass on a slower card of the
+/// same class and fail on a real regression.
+const CEILING: Duration = Duration::from_micros(700);
+
+/// Present once with the engine's `-1` fd sentinels (plain images, no
+/// semaphore handoff).
+fn present(id: i32) {
+    fgi::present_context(id, &mut FdClaim::none(), &mut []).expect("present_context");
+}
+
+/// Name of the first physical device, for the failure message. `None` when no
+/// loader or device is reachable, which is also the skip condition.
+fn device_name() -> Option<String> {
+    // invariant: the entry outlives every call made through it; the instance
+    // is destroyed before the entry drops.
+    let entry = unsafe { ash::Entry::load() }.ok()?;
+    let instance =
+        unsafe { entry.create_instance(&vk::InstanceCreateInfo::default(), None) }.ok()?;
+    let devices = unsafe { instance.enumerate_physical_devices() }.ok()?;
+    let device = *devices.first()?;
+    let props = unsafe { instance.get_physical_device_properties(device) };
+    let name = props
+        .device_name_as_c_str()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "<unnamed>".to_owned());
+    // invariant: no work uses the instance any more, so it can be destroyed
+    unsafe { instance.destroy_instance(None) };
+    Some(name)
+}
+
+#[test]
+fn one_frame_stays_under_the_ceiling() {
+    // keep any installed copy of the layer out of the engine's own loader
+    // instance (manifest `disable_environment`); the engine enters the same
+    // guard itself, this only covers the instance this test builds
+    unsafe { std::env::set_var("VKFRAMEGEN_DISABLE", "1") };
+    let Some(gpu) = device_name() else {
+        eprintln!("engine throughput skipped: no usable Vulkan device");
+        return;
+    };
+
+    // invariant: this test binary is the only user of the process-global
+    // engine, and nothing else may initialize it concurrently
+    if let Err(e) = unsafe { fgi::initialize(FIRST_DEVICE, false, 1.0, 1) } {
+        eprintln!("engine throughput skipped: no usable Vulkan device ({e})");
+        return;
+    }
+
+    let extent = vk::Extent2D {
+        width: WIDTH,
+        height: HEIGHT,
+    };
+    let id = match fgi::create_context(None, None, Vec::new(), extent, FORMAT) {
+        Ok(id) => id,
+        Err(e) => {
+            fgi::finalize();
+            panic!("{gpu}: create_context {WIDTH}x{HEIGHT} failed: {e}");
+        }
+    };
+
+    for _ in 0..WARMUP {
+        present(id);
+    }
+
+    // GPU-bound throughput: submit back to back, drain once. Timing the
+    // submits alone would measure the CPU side, which is not what regresses.
+    fgi::wait_idle().expect("wait_idle before timing");
+    let start = Instant::now();
+    for _ in 0..ITERS {
+        present(id);
+    }
+    fgi::wait_idle().expect("wait_idle after timing");
+    let mean = start.elapsed() / ITERS;
+
+    fgi::delete_context(id).expect("delete_context");
+    fgi::finalize();
+
+    assert!(
+        mean <= CEILING,
+        "{gpu}: one generated {WIDTH}x{HEIGHT} frame takes {mean:?} on average over {ITERS} \
+         presents, over the {CEILING:?} ceiling.\n\
+         The fast path is gone: check that the shipped shaders in src/shaders still come from \
+         `cargo xtask shaders` (a stale or hand-edited module would do it), and compare the \
+         per-resolution numbers with `cargo bench --bench engine`.",
+    );
+    eprintln!("{gpu}: {WIDTH}x{HEIGHT} frame {mean:?} (ceiling {CEILING:?})");
+}
