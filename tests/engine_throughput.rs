@@ -14,11 +14,18 @@
 //! Criterion in `benches/engine` compares a run against a saved baseline,
 //! which is the right tool for tuning but needs a human to save the baseline
 //! and interpret the report. This test has to fail on its own, so it states
-//! one generous absolute bound instead: what it needs to catch is a lost fast
-//! path (fused multiply-adds gone, a dispatch size that grew, a cache that
-//! stopped hitting), which moves the number by tens of percent, not by the
-//! few percent of run-to-run noise. The bound is therefore far above the
-//! measured reference and deliberately not tight.
+//! one absolute bound instead. That bound sits above run-to-run and
+//! card-to-card variance, so it only catches regressions of roughly 25% or
+//! more: a dispatch grid that grew, a cache that stopped hitting, a pass that
+//! runs twice. Losing the fused multiply-adds costs about 10% and is below its
+//! resolution (see [`CEILING`]).
+//!
+//! ## Wall-clock bound
+//!
+//! The mean is measured on the wall clock, so any other load on the GPU counts
+//! against it: do not run this test alongside other GPU work (a game, a
+//! `cargo bench` in another terminal). Six parallel `cargo bench --bench
+//! engine` runs pushed it to 1.75 ms.
 
 use std::time::{Duration, Instant};
 
@@ -38,11 +45,11 @@ const WARMUP: u32 = 30;
 
 /// Ceiling for one generated frame, mean of `ITERS` back-to-back presents.
 ///
-/// Reference: ~440 µs on an RX 6900 XT (RADV NAVI21) with the rust-gpu
-/// shaders, ~480 µs with the original `NoContraction` blobs. The bound is
-/// ~60% above the reference on purpose: it has to pass on a slower card of the
-/// same class and fail on a real regression.
-const CEILING: Duration = Duration::from_micros(700);
+/// Reference on an RX 6900 XT (RADV NAVI21): ~440 µs with the rust-gpu
+/// shaders, ~484 µs with the original `NoContraction` blobs. Both pass: the
+/// bound is ~27% above the reference so that it holds on a slower card of the
+/// same class, which puts the ~10% of lost multiply-add fusion out of reach.
+const CEILING: Duration = Duration::from_micros(560);
 
 /// Present once with the engine's `-1` fd sentinels (plain images, no
 /// semaphore handoff).
@@ -121,9 +128,10 @@ fn one_frame_stays_under_the_ceiling() {
         mean <= CEILING,
         "{gpu}: one generated {WIDTH}x{HEIGHT} frame takes {mean:?} on average over {ITERS} \
          presents, over the {CEILING:?} ceiling.\n\
-         The fast path is gone: check that the shipped shaders in src/shaders still come from \
-         `cargo xtask shaders` (a stale or hand-edited module would do it), and compare the \
-         per-resolution numbers with `cargo bench --bench engine`.",
+         Make sure no other GPU work ran at the same time. Otherwise the fast path is gone: \
+         check that the shipped shaders in src/shaders still come from `cargo xtask shaders` \
+         (a stale or hand-edited module would do it), and compare the per-resolution numbers \
+         with `cargo bench --bench engine`.",
     );
     eprintln!("{gpu}: {WIDTH}x{HEIGHT} frame {mean:?} (ceiling {CEILING:?})");
 }
