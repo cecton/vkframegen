@@ -5,7 +5,8 @@
 //! Own test binary: it initializes the process-global engine, which would
 //! race the unit tests' process state, and it needs a GPU.
 //!
-//! Skips itself, with a message, when no usable Vulkan device is available.
+//! Skips itself, with a message, when no usable Vulkan device is available
+//! (a failure instead under `VKFRAMEGEN_REQUIRE_GPU=1`).
 //!
 //! Run: `cargo test --release --test engine_throughput -- --nocapture`
 //!
@@ -31,6 +32,9 @@ use std::time::{Duration, Instant};
 
 use ash::vk;
 use vkframegen_x2::fgi::{self, FdClaim};
+
+#[path = "common/require_gpu.rs"]
+mod require_gpu;
 
 /// The engine's "first usable device" sentinel: no UUID match.
 const FIRST_DEVICE: u64 = 0x1463_ABAC;
@@ -84,14 +88,16 @@ fn one_frame_stays_under_the_ceiling() {
     // guard itself, this only covers the instance this test builds
     unsafe { std::env::set_var("VKFRAMEGEN_DISABLE", "1") };
     let Some(gpu) = device_name() else {
-        eprintln!("engine throughput skipped: no usable Vulkan device");
+        require_gpu::skip("engine throughput skipped: no usable Vulkan device");
         return;
     };
 
     // invariant: this test binary is the only user of the process-global
     // engine, and nothing else may initialize it concurrently
     if let Err(e) = unsafe { fgi::initialize(FIRST_DEVICE, false, 1.0, 1) } {
-        eprintln!("engine throughput skipped: no usable Vulkan device ({e})");
+        require_gpu::skip(&format!(
+            "engine throughput skipped: no usable Vulkan device ({e})"
+        ));
         return;
     }
 
