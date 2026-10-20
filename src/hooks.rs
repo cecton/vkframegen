@@ -778,7 +778,7 @@ pub fn destroy_fn(name: &str) -> Option<usize> {
 static ENGINE_INSTANCE_GUARD: AtomicBool = AtomicBool::new(false);
 
 /// Re-entrancy guard: true while the fgi engine creates its private Vulkan
-/// instance (see `EngineInstanceGuard`); every hook path then falls back to
+/// instance and device (see `EngineInstanceGuard`); every hook path then falls back to
 /// passthrough. A user-set `VKFRAMEGEN_DISABLE=1` is already folded into
 /// `Config::enabled`, so the hooks never read the environment per call
 /// (reading it races with the guard's write on other threads).
@@ -786,38 +786,22 @@ pub fn env_disabled() -> bool {
     ENGINE_INSTANCE_GUARD.load(Ordering::Acquire)
 }
 
-/// Scope in which the engine creates its private instance: sets
-/// `VKFRAMEGEN_DISABLE=1` so the loader keeps this implicit layer out of
-/// that instance (manifest `disable_environment`; its devices inherit the
-/// instance's layer list), and restores the previous value on drop.
-///
-/// Writing the environment while the host's threads run is a data race
-/// with any C `getenv`, so the window is kept to the instance creation
-/// alone: once per process, not per swapchain.
-pub struct EngineInstanceGuard {
-    previous: Option<std::ffi::OsString>,
-}
+/// Scope in which the engine creates its private instance and device. The
+/// layer is loaded into them too when it is requested through the
+/// environment (`VK_INSTANCE_LAYERS` applies to every instance), so while
+/// this lives the hooks fall back to passthrough instead of re-entering the
+/// engine. No environment write is needed: the guard is a flag.
+pub struct EngineInstanceGuard;
 
 impl EngineInstanceGuard {
     pub fn enter() -> Self {
-        let previous = std::env::var_os("VKFRAMEGEN_DISABLE");
         ENGINE_INSTANCE_GUARD.store(true, Ordering::Release);
-        log_debug!("hooks: unsafe entry: set_var VKFRAMEGEN_DISABLE=1 (engine instance creation)");
-        // invariant: unavoidable env write (loader protocol), confined to
-        // this scope; the layer itself no longer reads the variable per call
-        unsafe { std::env::set_var("VKFRAMEGEN_DISABLE", "1") };
-        Self { previous }
+        Self
     }
 }
 
 impl Drop for EngineInstanceGuard {
     fn drop(&mut self) {
-        log_debug!("hooks: unsafe entry: restore VKFRAMEGEN_DISABLE (engine instance created)");
-        // invariant: see `enter`
-        match self.previous.take() {
-            Some(v) => unsafe { std::env::set_var("VKFRAMEGEN_DISABLE", v) },
-            None => unsafe { std::env::remove_var("VKFRAMEGEN_DISABLE") },
-        }
         ENGINE_INSTANCE_GUARD.store(false, Ordering::Release);
     }
 }
@@ -1261,9 +1245,11 @@ pub unsafe fn hook_vkCreateInstance_body(
     // cleared once at config load (reference ctor), not per instance.
     // Inert: forward the app's create info untouched.
     let enabled = layer::read().enabled;
+    let active = enabled && !env_disabled();
     let ext_buf: Vec<*const c_char>;
     let mut modified_info: vk::InstanceCreateInfo<'_> = unsafe { *p_create_info };
-    let info_to_use: *const vk::InstanceCreateInfo<'_> = if enabled {
+    // the engine's own instance (guard) is forwarded untouched too
+    let info_to_use: *const vk::InstanceCreateInfo<'_> = if active {
         ext_buf = add_extensions(
             info.pp_enabled_extension_names,
             info.enabled_extension_count,
@@ -1308,12 +1294,12 @@ pub unsafe fn hook_vkCreateInstance_body(
                 ) -> vk::Result as usize,
             );
         }
-        if enabled {
+        if active {
             log_info!("instance {raw:#x} created active");
         } else {
             log_info!("instance {raw:#x} created inert");
         }
-        if enabled && !env_disabled() {
+        if active {
             unsafe { crate::devctx::capture_pd_fns(gipa as usize, instance) };
         }
         register_instance(raw as isize, table);
@@ -1363,7 +1349,8 @@ fn hook_vkCreateDevice_body(
         }
     };
     let enabled = layer::read().enabled;
-    let mut pacing = enabled && !env_disabled() && want_pacing(physical_device, info);
+    let active = enabled && !env_disabled();
+    let mut pacing = active && want_pacing(physical_device, info);
 
     // Active path: request the device extensions the engine needs (reference
     // `myvkCreateDevicePre`), deduplicated against the app's list, plus the
@@ -1399,7 +1386,8 @@ fn hook_vkCreateDevice_body(
         }
         &raw const modified_info
     };
-    let info_to_use: *const vk::DeviceCreateInfo<'_> = if enabled {
+    // the engine's own device (guard) is forwarded untouched too
+    let info_to_use: *const vk::DeviceCreateInfo<'_> = if active {
         build_info(pacing)
     } else {
         p_create_info
@@ -1431,12 +1419,12 @@ fn hook_vkCreateDevice_body(
                 resolve_device_fn::<PfnDestroyDevice>(gpa, unsafe { *p_device }, "vkDestroyDevice");
         }
         register_device(raw as isize, table);
-        if enabled {
+        if active {
             log_info!("device {raw:#x} created active");
         } else {
             log_info!("device {raw:#x} created inert");
         }
-        if enabled && !env_disabled() {
+        if active {
             let device = unsafe { *p_device };
             if pacing {
                 log_info!("vkCreateDevice: present pacing enabled for {raw:#x}");
@@ -1728,8 +1716,8 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
     queue: vk::Queue,
     p_present_info: *const vk::PresentInfoKHR<'_>,
 ) -> vk::Result {
-    // Re-entrancy / inert gates: during engine instance creation (guard) and when
-    // the layer is inert the present must simply go through the chain.
+    // Re-entrancy / inert gates: during engine creation (guard) and when the
+    // layer is inert the present must simply go through the chain.
     let info = unsafe { &*p_present_info };
     if !layer::read().enabled || env_disabled() {
         return passthrough_queue_present(queue, p_present_info, None);

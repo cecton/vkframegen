@@ -10,7 +10,6 @@
     "functions": {
       "vkGetInstanceProcAddr": "layer_vkGetInstanceProcAddr",
       "vkGetDeviceProcAddr": "layer_vkGetDeviceProcAddr"
-    },
-    "disable_environment": { "VKFRAMEGEN_DISABLE": "1" }
+    }
   }
 }

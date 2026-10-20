@@ -1,16 +1,16 @@
 # vkframegen
 
-Rust Vulkan implicit layer. ONLY x2 frame generation (performance-mode semantics), with present pacing. No overlays, no scaling.
+Rust Vulkan explicit instance layer. ONLY x2 frame generation (performance-mode semantics), with present pacing. No overlays, no scaling.
 
 ## Activation
 
-- Implicit layer, inert unless `VKFRAMEGEN=1` in env. Without it: every chain call passes through untouched.
+- Explicit instance layer: the loader loads it only when requested, by `VK_INSTANCE_LAYERS=VK_LAYER_vkframegen_x2` or by an app enabling it. Once loaded it is active.
 - Layer name: `VK_LAYER_vkframegen_x2` (distinct from the reference layer so both can coexist).
-- Disable escape hatch: `VKFRAMEGEN_DISABLE=1`.
+- Disable escape hatch: `VKFRAMEGEN_DISABLE=1` (a loaded layer then passes every chain call through untouched).
 
 ## Motivation
 
-Pure-Rust rewrite of a reference layer trimmed to its performance-mode backend. Compute shaders are Rust source compiled by rust-gpu; the resulting modules are committed under `src/shaders/`, so no runtime shader extraction, no external engine DLL and no shader compiler in the shipped layer. Install layer into `~/.local/share/vulkan/implicit_layer.d` so user can test without root.
+Pure-Rust rewrite of a reference layer trimmed to its performance-mode backend. Compute shaders are Rust source compiled by rust-gpu; the resulting modules are committed under `src/shaders/`, so no runtime shader extraction, no external engine DLL and no shader compiler in the shipped layer. Install layer into `~/.local/share/vulkan/explicit_layer.d` so user can test without root.
 
 ## Layout
 
@@ -33,7 +33,7 @@ Safety: on FGI init failure, flip `force_2x=false` permanently for process; no r
 ## Build
 
 - `cargo build --release` → `target/release/libvkframegen_x2.so`
-- Manifest `VkLayer_vkframegen_x2.json` → `~/.local/share/vulkan/implicit_layer.d/`
+- Manifest `VkLayer_vkframegen_x2.json` → `~/.local/share/vulkan/explicit_layer.d/`
 - Layer JSON points at absolute `library_path` (absolute needed since not system-installed).
 - `cargo xtask shaders` → `src/shaders/<entry>.spv`, one module per entry point of `shaders/fgi`, committed (first run builds the rust-gpu backend, ~2 min; output is deterministic). `cargo xtask shaders --check` rebuilds without writing and exits non-zero if a committed module is stale or missing.
 - After editing `shaders/fgi`, run `cargo xtask shaders`; `cargo xtask shaders --check` must pass before committing, since nothing else notices a stale `src/shaders` (`shader_parity` tests the shipped modules, not the sources).
@@ -49,16 +49,15 @@ GPU skips: `shader_parity` and `engine_throughput` skip themselves, reported as 
 
 Engine throughput: `cargo test --test engine_throughput` generates 200 back-to-back 1080p frames through the real engine and fails when the mean exceeds a fixed 560 µs ceiling (reference on an RX 6900 XT: ~440 µs with the rust-gpu shaders, ~484 µs with the original `NoContraction` blobs). It is an absolute bound rather than a baseline comparison, so it only catches regressions of roughly 25% or more (a dispatch size that grew, a cache that stopped hitting, a pass that runs twice); losing the fused multiply-adds (~10%) is below its resolution. The mean is wall-clock: do not run it alongside other GPU work (a game, `cargo bench` in another terminal). It needs a GPU and skips itself without one.
 
-Unit tests via `cargo test` (60 as of this date; the swapctx protocol tests drive `present_with` against a stub `NextDevice`, and the SPIR-V tests check every descriptor table and entry point name against its module), plus integration tests under `tests/` for code that touches process-global state; no Vulkan integration framework yet. Verify by: `x86_64-linux-gnu-gcc`-free native build of FGI for link errors, `VULKAN_SDK`-based `vulkaninfo`-style smoke: run `vkcube` with `VKFRAMEGEN=1` env and confirm no crash, chain passthrough when unset. There is no CI: checks run locally, and real-device behavior is verified manually by user.
+Unit tests via `cargo test` (59 as of this date; the swapctx protocol tests drive `present_with` against a stub `NextDevice`, and the SPIR-V tests check every descriptor table and entry point name against its module), plus integration tests under `tests/` for code that touches process-global state; no Vulkan integration framework yet. Verify by: `x86_64-linux-gnu-gcc`-free native build of FGI for link errors, `VULKAN_SDK`-based `vulkaninfo`-style smoke: run `vkcube` with `VK_INSTANCE_LAYERS=VK_LAYER_vkframegen_x2` and confirm no crash and that the layer is active; without that request it is not loaded at all, and with `VKFRAMEGEN_DISABLE=1` added it is loaded and passes every call through. There is no CI: checks run locally, and real-device behavior is verified manually by user.
 
-Benchmarks: `cargo bench` runs all three (criterion). `engine` (headless fgi engine: GPU time per generated frame, CPU record+submit, `create_context` latency) and `present` (end-to-end `vkQueuePresentKHR` through the loader with the freshly built layer on a headless swapchain) need a Vulkan GPU and skip themselves without one; `layer` (hook-side helpers) is CPU-only. Active present mode: `VKFRAMEGEN=1 cargo bench --bench present` (default run is inert). Each mode runs as `present/<mode>` (present pacing as it ships) and `present/<mode>-unpaced` (the bench device enables `VK_KHR_present_id` itself, so the layer does not pace; skipped when the device lacks it), separating the cost of pacing from the rest of the present path. Compare commits with `cargo bench -- --save-baseline <name>` on the reference, then `cargo bench -- --baseline <name>` after the change. The present bench rebuilds the cdylib itself, since `cargo bench` does not refresh `libvkframegen_x2.so`, and loads it from `<target dir>/release` (`CARGO_TARGET_DIR` or `target/`).
+Benchmarks: `cargo bench` runs all three (criterion). `engine` (headless fgi engine: GPU time per generated frame, CPU record+submit, `create_context` latency) and `present` (end-to-end `vkQueuePresentKHR` through the loader with the freshly built layer on a headless swapchain) need a Vulkan GPU and skip themselves without one; `layer` (hook-side helpers) is CPU-only. Mode is `active` by default and `disabled` under `VKFRAMEGEN_DISABLE=1`. Each mode runs as `present/<mode>` (present pacing as it ships) and `present/<mode>-unpaced` (the bench device enables `VK_KHR_present_id` itself, so the layer does not pace; skipped when the device lacks it), separating the cost of pacing from the rest of the present path. Compare commits with `cargo bench -- --save-baseline <name>` on the reference, then `cargo bench -- --baseline <name>` after the change. The present bench rebuilds the cdylib itself, since `cargo bench` does not refresh `libvkframegen_x2.so`, and loads it from `<target dir>/release` (`CARGO_TARGET_DIR` or `target/`).
 
-## Env var contract (final)
+## Env var contract
 
 | var | meaning |
 |---|---|
-| `VKFRAMEGEN` | `1` = activate x2 framegen, anything else = inert |
-| `VKFRAMEGEN_DISABLE` | `1` = force inert regardless (escape hatch) |
+| `VKFRAMEGEN_DISABLE` | `1` = force inert regardless of the layer being loaded (escape hatch) |
 | `VKFRAMEGEN_LOG` | log destination path (optional; stderr otherwise) |
 | `VKFRAMEGEN_LOG_LEVEL` | `trace/debug/info/warn/error` |
 | `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0 |

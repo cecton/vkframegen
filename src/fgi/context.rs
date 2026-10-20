@@ -418,13 +418,11 @@ fn build_state(
             format!("Unable to load Vulkan loader: {e}"),
         )
     })?;
-    // only the instance needs the layer kept out: its devices inherit the
-    // instance's layer list, and nothing later re-enters the loader's
-    // implicit-layer scan
-    let instance = {
-        let _guard = crate::hooks::EngineInstanceGuard::enter();
-        Instance::new(entry.static_fn().get_instance_proc_addr)?
-    };
+    // the instance and device may load this layer (requested through the
+    // environment): keep its hooks out for their whole creation, since the
+    // device's function pointers are resolved here
+    let _guard = crate::hooks::EngineInstanceGuard::enter();
+    let instance = Instance::new(entry.static_fn().get_instance_proc_addr)?;
     let device = Device::new(instance.clone(), device_uuid)?;
     let command_pool = CommandPool::new(&device)?;
     let descriptor_pool = DescriptorPool::new(&device)?;

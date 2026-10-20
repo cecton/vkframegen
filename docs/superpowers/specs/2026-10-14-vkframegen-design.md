@@ -5,9 +5,9 @@ Status: approved design, pending implementation plan
 
 ## Goal
 
-Pure-Rust Vulkan implicit layer that adds x2 frame generation (one generated
-frame per presented real frame) to any Vulkan app. Inert unless activated via
-environment variable. No overlays, no scaling, no FPS caps, no other feature.
+Pure-Rust Vulkan explicit instance layer that adds x2 frame generation (one generated
+frame per presented real frame) to any Vulkan app. Loaded only when requested
+(`VK_INSTANCE_LAYERS`); `VKFRAMEGEN_DISABLE=1` makes a loaded layer inert. No overlays, no scaling, no FPS caps, no other feature.
 
 Reference implementation: a local C++ layer checkout, trimmed to its performance-mode
 path (the 3.1p backend). Reference redistributed frame-generation compute
@@ -69,8 +69,10 @@ Mirrors reference layer semantics 1:1:
   store `vkSetDeviceLoaderData`; resolve ~30 next-layer device fn pointers
   once into a table; snapshot queue family (graphics queue from enabled
   create infos), vendorID/deviceID (device identity for the engine).
-- Activation gate: engine tables/hooks installed only when `VKFRAMEGEN=1`.
-  Otherwise the two ProcAddr exports forward everything to the chain.
+- Activation: the layer is an explicit instance layer, loaded only when requested
+  (`VK_INSTANCE_LAYERS`). While `VKFRAMEGEN_DISABLE=1` its two ProcAddr exports
+  still return the create/destroy hooks, which forward every call untouched, and
+  the swapchain and present hooks are not resolved (the chain's pointers are used).
 - `vkCreateSwapchainKHR`: bump `minImageCount` by +1 (clamped to surface
   max, log when clamped), OR-in `TRANSFER_SRC | TRANSFER_DST` usage bits,
   chain-create, then build per-swapchain FGI context. Context build failure
@@ -123,8 +125,7 @@ Env vars (exact, final):
 
 | var | meaning |
 |---|---|
-| `VKFRAMEGEN` | `1` = activate x2 framegen, anything else = inert |
-| `VKFRAMEGEN_DISABLE` | `1` = force inert regardless (escape hatch) |
+| `VKFRAMEGEN_DISABLE` | `1` = force inert regardless of the layer being loaded (escape hatch) |
 | `VKFRAMEGEN_LOG` | log destination path (optional; stderr otherwise) |
 | `VKFRAMEGEN_LOG_LEVEL` | `trace/debug/info/warn/error` (default `info`) |
 | `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0 |
@@ -133,9 +134,9 @@ Env vars (exact, final):
 No path variable exists in the runtime contract; shader conversion is a
 maintainer task only.
 
-Inert mode guarantee: with `VKFRAMEGEN` unset, the constructor does nothing but
+Inert mode guarantee: with `VKFRAMEGEN_DISABLE=1`, the constructor does nothing but
 remember that fact; every hooked fn forwards to the next layer without
-allocating.
+allocating. An unrequested layer is not loaded at all.
 
 ### Logging
 
@@ -163,10 +164,9 @@ No logging from raw FFI shims other than entry/exit at trace level.
 `install.sh` copies:
 
 - `target/release/libvkframegen_x2.so`
-- packaged manifest `VkLayer_vkframegen_x2.json` (absolute `library_path`,
-  `disable_environment: { "VKFRAMEGEN_DISABLE": "1" }`)
+- packaged manifest `VkLayer_vkframegen_x2.json` (absolute `library_path`)
 
-into `~/.local/share/vulkan/implicit_layer.d/`.
+into `~/.local/share/vulkan/explicit_layer.d/`.
 
 ## Testing / verification
 
@@ -174,8 +174,9 @@ into `~/.local/share/vulkan/implicit_layer.d/`.
 - Link/full-build smoke: layer builds as cdylib and exports the two ProcAddr
   symbols.
 - Real-device verification is manual by the user: run a Vulkan app
-  (e.g. vkcube) with `VKFRAMEGEN=1` and confirm doubling, then with
-  `VKFRAMEGEN_DISABLE=1`, then with neither (inert). Log file must show every
+  (e.g. vkcube) with `VK_INSTANCE_LAYERS=VK_LAYER_vkframegen_x2` and confirm
+  doubling, then with `VKFRAMEGEN_DISABLE=1` added, then without the request
+  (layer not loaded). Log file must show every
   state transition.
 
 ## Conventions

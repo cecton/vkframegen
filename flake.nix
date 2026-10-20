@@ -1,5 +1,5 @@
 {
-  description = "vkframegen — Rust Vulkan implicit x2 frame-generation layer";
+  description = "vkframegen — Rust Vulkan explicit x2 frame-generation layer";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -59,11 +59,11 @@
           postInstall = ''
             # manifest copy whose library_path points at the store output:
             # XDG_DATA_DIRS=$out/share:$XDG_DATA_DIRS tests the layer without
-            # touching ~/.local/share/vulkan/implicit_layer.d
-            mkdir -p $out/share/vulkan/implicit_layer.d
+            # touching ~/.local/share/vulkan/explicit_layer.d
+            mkdir -p $out/share/vulkan/explicit_layer.d
             sed "s|/home/cecile/repos/vkframegen/target/release|$out/lib|" \
               VkLayer_vkframegen_x2.json \
-              > $out/share/vulkan/implicit_layer.d/VkLayer_vkframegen_x2.json
+              > $out/share/vulkan/explicit_layer.d/VkLayer_vkframegen_x2.json
           '';
         };
         packages.default = self.packages.${system}.layer-lib;

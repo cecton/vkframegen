@@ -83,9 +83,9 @@ fn device_name() -> Option<String> {
 
 #[test]
 fn one_frame_stays_under_the_ceiling() {
-    // keep any installed copy of the layer out of the engine's own loader
-    // instance (manifest `disable_environment`); the engine enters the same
-    // guard itself, this only covers the instance this test builds
+    // keep a requested copy of the layer inert in this process (escape
+    // hatch); the engine enters its own guard, this covers the instance this
+    // test builds
     unsafe { std::env::set_var("VKFRAMEGEN_DISABLE", "1") };
     let Some(gpu) = device_name() else {
         require_gpu::skip("engine throughput skipped: no usable Vulkan device");

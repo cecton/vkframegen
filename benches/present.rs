@@ -1,13 +1,14 @@
 //! End-to-end present benchmark through the real Vulkan loader with the
 //! freshly built layer (`<target dir>/release/libvkframegen_x2.so`) injected as
-//! an extra implicit layer, on a `VK_EXT_headless_surface` swapchain (no
-//! window). Measures what the application sees: the CPU time of its
-//! `vkQueuePresentKHR` call and the wall time of an acquire+present frame.
+//! an extra explicit instance layer (requested through `VK_INSTANCE_LAYERS`),
+//! on a `VK_EXT_headless_surface` swapchain (no window). Measures what the
+//! application sees: the CPU time of its `vkQueuePresentKHR` call and the wall
+//! time of an acquire+present frame.
 //!
 //! The layer reads its config once per process, so the mode comes from the
 //! environment and is part of the benchmark id:
-//!   `cargo bench --bench present`                 (inert)
-//!   `VKFRAMEGEN=1 cargo bench --bench present`    (active)
+//!   `cargo bench --bench present`                          (active)
+//!   `VKFRAMEGEN_DISABLE=1 cargo bench --bench present`     (disabled)
 //! Each mode runs twice: `present/<mode>` with the layer's present pacing as
 //! it ships, and `present/<mode>-unpaced` on a device that enables
 //! `VK_KHR_present_id` itself, which keeps the layer from pacing.
@@ -26,8 +27,8 @@ const PACE: Duration = Duration::from_millis(2);
 const RESOLUTIONS: [(&str, u32, u32); 2] = [("1080p", 1920, 1080), ("1440p", 2560, 1440)];
 
 /// Write a manifest for the freshly built cdylib under a distinct layer name
-/// and point the loader at it; the installed copy (if any) is disabled so
-/// only the build under test is measured.
+/// and point the loader at it and request it; the installed copy (if any) is
+/// filtered out so only the build under test is measured.
 fn inject_layer() -> Option<()> {
     // `cargo bench` links the rlib but does not refresh the cdylib the
     // loader dlopens: rebuild it so the measured layer is the code under test
@@ -67,8 +68,7 @@ fn inject_layer() -> Option<()> {
     "functions": {{
       "vkGetInstanceProcAddr": "layer_vkGetInstanceProcAddr",
       "vkGetDeviceProcAddr": "layer_vkGetDeviceProcAddr"
-    }},
-    "disable_environment": {{ "VKFRAMEGEN_DISABLE": "1" }}
+    }}
   }}
 }}"#,
         lib.display()
@@ -76,7 +76,8 @@ fn inject_layer() -> Option<()> {
     std::fs::write(dir.join("VkLayer_vkframegen_x2_bench.json"), manifest).ok()?;
     // single-threaded at this point: no concurrent getenv
     unsafe {
-        std::env::set_var("VK_ADD_IMPLICIT_LAYER_PATH", &dir);
+        std::env::set_var("VK_ADD_LAYER_PATH", &dir);
+        std::env::set_var("VK_INSTANCE_LAYERS", BENCH_LAYER);
         std::env::set_var("VK_LOADER_LAYERS_DISABLE", "VK_LAYER_vkframegen_x2");
         if std::env::var_os("VKFRAMEGEN_LOG_LEVEL").is_none() {
             std::env::set_var("VKFRAMEGEN_LOG_LEVEL", "warn");
@@ -247,10 +248,8 @@ impl Drop for Harness {
 fn present(c: &mut Criterion) {
     let mode = if std::env::var("VKFRAMEGEN_DISABLE").as_deref() == Ok("1") {
         "disabled"
-    } else if std::env::var("VKFRAMEGEN").as_deref() == Ok("1") {
-        "active"
     } else {
-        "inert"
+        "active"
     };
     if inject_layer().is_none() {
         return;

@@ -45,8 +45,8 @@ fn init(flow_scale: f32) -> bool {
 }
 
 fn engine(c: &mut Criterion) {
-    // keep any installed copy of the layer out of the engine's own loader
-    // instance (manifest disable_environment); single-threaded here
+    // keep a requested copy of the layer inert in this process (escape
+    // hatch); single-threaded here
     unsafe { std::env::set_var("VKFRAMEGEN_DISABLE", "1") };
     for flow_scale in FLOW_SCALES {
         if !init(flow_scale) {

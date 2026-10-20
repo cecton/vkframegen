@@ -312,8 +312,8 @@ impl SwapState {
             out_fds.push(fd);
         }
 
-        // initialize the engine (it keeps this layer out of its private
-        // instance itself; see hooks::EngineInstanceGuard)
+        // initialize the engine (it keeps this layer's hooks out of its
+        // private instance and device itself; see hooks::EngineInstanceGuard)
         let uuid = device_uuid_for(physical_device).map_err(fail)?;
 
         let generation_count = MULTIPLIER - 1;
