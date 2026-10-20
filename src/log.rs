@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::sync::OnceLock;
@@ -72,6 +73,31 @@ pub fn init() {
     let _ = LOG.set(Some(LogState { file, level }));
 }
 
+thread_local! {
+    /// OS thread id of the calling thread, 0 until its first log line.
+    static TID: Cell<libc::pid_t> = const { Cell::new(0) };
+}
+
+/// OS thread id of the calling thread, the one `/proc/<pid>/task`, `top -H`
+/// and gdb's `LWP` show (not the thread id prefixing wine's debug output,
+/// which wineserver allocates itself). Fetched once per thread and cached; the
+/// unsafe entry is logged on that first fetch, after the cache is set so
+/// the log line it emits does not fetch again.
+fn os_tid() -> libc::pid_t {
+    let cached = TID.with(Cell::get);
+    if cached != 0 {
+        return cached;
+    }
+    // invariant: gettid takes no arguments and cannot fail
+    let tid = unsafe { libc::gettid() };
+    TID.with(|c| c.set(tid));
+    write(
+        Level::Debug,
+        format_args!("log: unsafe entry: gettid (thread id {tid} cached for this thread)"),
+    );
+    tid
+}
+
 pub fn write(level: Level, args: std::fmt::Arguments<'_>) {
     let (threshold, file) = match LOG.get() {
         Some(Some(state)) => (state.level, state.file.as_ref()),
@@ -80,10 +106,16 @@ pub fn write(level: Level, args: std::fmt::Arguments<'_>) {
     if !passes(level, threshold) {
         return;
     }
-    let stamp = SystemTime::now()
+    let tid = os_tid();
+    let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let line = format!("[{stamp}s] [{}] {args}", level.as_str());
+        .unwrap_or_default();
+    let line = format!(
+        "[{}.{:03}s] [tid {tid}] [{}] {args}",
+        now.as_secs(),
+        now.subsec_millis(),
+        level.as_str()
+    );
     let _ = writeln!(std::io::stderr(), "{line}");
     if let Some(file) = file {
         let mut f: &File = file;

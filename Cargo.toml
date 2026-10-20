@@ -9,6 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ash = "0.38"
+libc = "0.2"
 
 [dev-dependencies]
 criterion = "0.8.2"
