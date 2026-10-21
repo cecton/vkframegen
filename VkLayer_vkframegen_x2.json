@@ -4,7 +4,7 @@
     "name": "VK_LAYER_vkframegen_x2",
     "type": "GLOBAL",
     "api_version": "1.4.313",
-    "library_path": "/home/cecile/repos/vkframegen/target/release/libvkframegen_x2.so",
+    "library_path": "@LIBRARY_PATH@",
     "implementation_version": "1",
     "description": "VkFrameGen x2 frame generation layer",
     "functions": {

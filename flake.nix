@@ -63,7 +63,7 @@
             # XDG_DATA_DIRS=$out/share:$XDG_DATA_DIRS tests the layer without
             # touching ~/.local/share/vulkan/explicit_layer.d
             mkdir -p $out/share/vulkan/explicit_layer.d
-            sed "s|/home/cecile/repos/vkframegen/target/release|$out/lib|" \
+            sed "s|@LIBRARY_PATH@|$out/lib/libvkframegen_x2.so|" \
               VkLayer_vkframegen_x2.json \
               > $out/share/vulkan/explicit_layer.d/VkLayer_vkframegen_x2.json
           '';
