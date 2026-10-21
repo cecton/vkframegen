@@ -18,7 +18,7 @@ Pure-Rust rewrite of a reference layer trimmed to its performance-mode backend. 
 - `docs/` — design spec.
 - `benches/` — criterion benchmarks (engine, present, layer).
 - `tests/` — integration tests that need their own process (process-global state such as the environment, or their own Vulkan device). `fixtures/shaders/` holds the reference blobs, kept unchanged; `shader_parity` drives each of them and the module that ships over identical inputs and compares the outputs; `common/shader_cases.rs` holds the blob reflection it shares, `common/require_gpu.rs` the skip handling of the GPU tests; `engine_throughput` guards the engine's frame time.
-- `xtask/` — project automation (`cargo xtask <task>`, aliased in `.cargo/config.toml`), matklad cargo-xtask style; extend it instead of adding scripts.
+- `xtask/` — project automation (`cargo xtask <task>`, aliased in `.cargo/config.toml`), matklad cargo-xtask style; extend it instead of adding scripts. `xtask/vendor/dxbc/` holds DXVK's DXBC translator (vendored from lsfg-vk, unmodified, with its licences) and `translate.cpp`, the command-line front end that the `extract` task (not yet wired up) compiles and runs on one blob at a time; see its README.
 - `shaders/fgi/` — rust-gpu compute shader crate (`no_std`, `spirv-std`). Excluded from the workspace and only compiled for the SPIR-V target by `cargo xtask shaders`; has its own `Cargo.lock`. One module per shader (`alpha0.rs` … `mipmaps.rs`, entry point named after the shader), transpiled from the blobs by `cargo xtask transpile`; `ops.rs` holds the hand-written one-instruction helpers (GLSL.std.450 ops, `select`, `udiv`/`umod`, barrier, offset sampling) they call.
 
 ## Present pacing
