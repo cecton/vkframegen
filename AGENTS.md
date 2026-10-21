@@ -16,6 +16,7 @@ Pure-Rust rewrite of a reference layer trimmed to its performance-mode backend. 
 
 - `src/` — Rust: layer entry, hooks, fgi engine (frame-gen interface), config from env, logging, committed shaders (the rust-gpu modules the engine embeds).
 - `docs/` — design spec.
+- Repository root — `install.sh` installs the built library and manifest into `~/.local/share/vulkan/explicit_layer.d` (user guide: `INSTALL.md`); `VkLayer_vkframegen_x2.json` is the manifest template; `flake.nix` is the dev shell and the layer package.
 - `benches/` — criterion benchmarks (engine, present, layer).
 - `tests/` — integration tests that need their own process (process-global state such as the environment, or their own Vulkan device). `fixtures/shaders/` holds the reference blobs, extracted from `Lossless.dll` by `cargo xtask extract` and committed (`extract --check` keeps them in step with the DLL); `shader_parity` drives each of them and the module that ships over identical inputs and compares the outputs; `common/shader_cases.rs` holds the blob reflection it shares, `common/require_gpu.rs` the skip handling of the GPU tests; `engine_throughput` guards the engine's frame time.
 - `xtask/` — project automation (`cargo xtask <task>`, aliased in `.cargo/config.toml`), matklad cargo-xtask style; extend it instead of adding scripts. `xtask/src/extract/pe.rs` reads the `RCDATA` resources out of the DLL. `xtask/vendor/dxbc/` holds DXVK's DXBC translator (vendored from lsfg-vk, unmodified, with its licences) and `translate.cpp`, the command-line front end that `extract` builds with `c++` and runs on one blob at a time; see its README.
@@ -33,8 +34,7 @@ Safety: on FGI init failure, flip `force_2x=false` permanently for process; no r
 ## Build
 
 - `cargo build --release` → `target/release/libvkframegen_x2.so`
-- Manifest `VkLayer_vkframegen_x2.json` → `~/.local/share/vulkan/explicit_layer.d/`
-- Layer JSON points at absolute `library_path` (absolute needed since not system-installed).
+- Manifest `VkLayer_vkframegen_x2.json` is a template: its `library_path` is `@LIBRARY_PATH@`, which `install.sh` (and the flake's layer package) replace with the absolute path of the installed library, since it is not system-installed. `install.sh` installs into `~/.local/share/vulkan/explicit_layer.d/`, works from any directory, and is run after each rebuild (it copies, not links).
 - `cargo xtask shaders` → `src/shaders/<entry>.spv`, one module per entry point of `shaders/fgi`, committed (first run builds the rust-gpu backend, ~2 min; output is deterministic). `cargo xtask shaders --check` rebuilds without writing and exits non-zero if a committed module is stale or missing.
 - After editing `shaders/fgi`, run `cargo xtask shaders`; `cargo xtask shaders --check` must pass before committing, since nothing else notices a stale `src/shaders` (`shader_parity` tests the shipped modules, not the sources).
 - `cargo xtask extract [--dll PATH] [--check]` → regenerates `tests/fixtures/shaders/*.spv` from the 26 performance-mode `RCDATA` resources (`p_` entries of lsfg-vk's name table) of `Lossless.dll`, found under the Steam libraries unless `--dll` names it. The blobs are DXBC translated to SPIR-V by the vendored translator, which xtask builds into `target/xtask/` with `$CXX` (default `c++`); it needs `vulkan/vulkan.h` on the include path (the flake dev shell sets `CPATH`). `--check` compares without writing and fails when a fixture differs. Verified byte for byte against `Lossless.dll` (SHA-256 `626b196d799606cd4250b7b29e04228692ab70cf56a5d1bbb56d748c8219f0eb`); a different DLL version will show up as a `--check` failure, not as silent drift.
@@ -66,7 +66,7 @@ Benchmarks: `cargo bench` runs all three (criterion). `engine` (headless fgi eng
 
 ## Rules / conventions
 
-- View-model: exact pipeline is opaque; do not prematurely optimize; correctness first.
+- View-model: transpiled shader modules are opaque register code, regenerated from the blobs; hand-written modules (see Layout) are documented and keep their structure. Do not prematurely optimize; correctness first.
 - Never silently swallow hook errors in std:: result. Log, then bail to passthrough.
 - After FGI hooks vkQueuePresentKHR: exact semaphore order of the reference layer's present routine is protocol; do not reorder.
 - Rust code: no unsafe beyond FGI/FFI boundary helpers; log every unsafe entry.
