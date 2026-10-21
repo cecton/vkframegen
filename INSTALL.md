@@ -57,9 +57,9 @@ VK_INSTANCE_LAYERS=VK_LAYER_vkframegen_x2 VKFRAMEGEN_LOG_LEVEL=info \
   vulkaninfo --summary 2>&1 | grep "config:"
 ```
 
-The expected line is `config: active (flow_scale=1.0, hdr=false)`. With
-`VKFRAMEGEN_DISABLE=1` added to the command, it reads `config: inert`. Without
-`VK_INSTANCE_LAYERS`, the layer is not loaded and prints nothing.
+The expected line ends with `config: active (flow_scale=1.0, hdr=false)`. With
+`VKFRAMEGEN_DISABLE=1` added to the command, it ends with `config: inert`.
+Without `VK_INSTANCE_LAYERS`, the layer is not loaded and prints nothing.
 
 ## 5. Use it
 
@@ -84,11 +84,13 @@ in `AGENTS.md`. The most useful ones:
 
 - **`install.sh` says there is no library.** Run `cargo build --release` from
   the repository root first.
-- **No `config:` line.** Either the layer was not requested, or the loader does
-  not see the manifest. Run the check from step 4 with `VK_LOADER_DEBUG=layer`:
-  the loader lists each manifest it reads and, under it, a `Library:` path. Look
-  for `VkLayer_vkframegen_x2.json` in the `explicit_layer.d` directory above and
-  check that the `Library:` path it names exists.
+- **No `config:` line.** Either the layer was not requested, or the loader could
+  not load it. Run the check from step 4 with `VK_LOADER_DEBUG=layer` added and
+  `grep "config:"` replaced by `grep "config:\|vkframegen_x2"`. A `was not found`
+  message means the loader does not see the manifest: check that `install.sh`
+  ran for the same `$XDG_DATA_HOME` (or `~/.local/share`). A `cannot open shared
+  object file` message means the manifest's `library_path` names a missing file:
+  run `install.sh` again.
 - **After updating the repository.** Run `git pull`, then `cargo build --release`,
   then `install.sh`.
 
