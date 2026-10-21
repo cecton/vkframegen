@@ -41,7 +41,8 @@ set, the library is written there instead, and `install.sh` looks for it there.
 ```
 
 You can run it from any directory. It copies the library and the manifest into
-`~/.local/share/vulkan/explicit_layer.d/` and writes the manifest's
+`$XDG_DATA_HOME/vulkan/explicit_layer.d/` (`~/.local/share/vulkan/explicit_layer.d/`
+when `XDG_DATA_HOME` is unset) and writes the manifest's
 `library_path` as the absolute path of the copy, so the loader finds it no
 matter where the repository is.
 
@@ -56,7 +57,8 @@ VK_INSTANCE_LAYERS=VK_LAYER_vkframegen_x2 VKFRAMEGEN_LOG_LEVEL=info \
   vulkaninfo --summary 2>&1 | grep "config:"
 ```
 
-The expected line is `config: active (flow_scale=1.0, hdr=false)`. Without
+The expected line is `config: active (flow_scale=1.0, hdr=false)`. With
+`VKFRAMEGEN_DISABLE=1` added to the command, it reads `config: inert`. Without
 `VK_INSTANCE_LAYERS`, the layer is not loaded and prints nothing.
 
 ## 5. Use it
@@ -76,7 +78,7 @@ in `AGENTS.md`. The most useful ones:
 
 - `VKFRAMEGEN_DISABLE=1` keeps the layer loaded but passes every call through.
 - `VKFRAMEGEN_LOG_LEVEL=debug` (or `trace`) logs what the layer decides.
-- `VKFRAMEGEN_LOG=/path/to/file` writes the log to a file instead of stderr.
+- `VKFRAMEGEN_LOG=/path/to/file` also writes the log to that file (stderr still gets every line).
 
 ## Troubleshooting
 
@@ -84,15 +86,15 @@ in `AGENTS.md`. The most useful ones:
   the repository root first.
 - **No `config:` line.** Either the layer was not requested, or the loader does
   not see the manifest. Run the check from step 4 with `VK_LOADER_DEBUG=layer`:
-  the loader prints each manifest it reads. Look for
-  `~/.local/share/vulkan/explicit_layer.d/VkLayer_vkframegen_x2.json` and check
-  that the `library_path` it names exists.
+  the loader lists each manifest it reads and, under it, a `Library:` path. Look
+  for `VkLayer_vkframegen_x2.json` in the `explicit_layer.d` directory above and
+  check that the `Library:` path it names exists.
 - **After updating the repository.** Run `git pull`, then `cargo build --release`,
   then `install.sh`.
 
 ## Uninstall
 
 ```sh
-rm ~/.local/share/vulkan/explicit_layer.d/libvkframegen_x2.so \
-   ~/.local/share/vulkan/explicit_layer.d/VkLayer_vkframegen_x2.json
+rm "${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/explicit_layer.d/libvkframegen_x2.so" \
+   "${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/explicit_layer.d/VkLayer_vkframegen_x2.json"
 ```
