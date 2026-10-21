@@ -10,13 +10,13 @@ Rust Vulkan explicit instance layer. ONLY x2 frame generation (performance-mode 
 
 ## Motivation
 
-Pure-Rust rewrite of a reference layer trimmed to its performance-mode backend. Compute shaders are Rust source compiled by rust-gpu; the resulting modules are committed under `src/shaders/`, so no runtime shader extraction, no external engine DLL and no shader compiler in the shipped layer. Install layer into `~/.local/share/vulkan/explicit_layer.d` so user can test without root.
+Pure-Rust rewrite of a reference layer trimmed to its performance-mode backend. Compute shaders are Rust source compiled by rust-gpu; the resulting modules are committed under `src/shaders/`, so no runtime shader extraction, no external engine DLL and no shader compiler in the shipped layer. Install layer into `$XDG_DATA_HOME/vulkan/explicit_layer.d` (`~/.local/share` when unset or empty) so user can test without root.
 
 ## Layout
 
 - `src/` — Rust: layer entry, hooks, fgi engine (frame-gen interface), config from env, logging, committed shaders (the rust-gpu modules the engine embeds).
 - `docs/` — design spec.
-- Repository root — `install.sh` installs the built library and manifest into `$XDG_DATA_HOME/vulkan/explicit_layer.d` (`~/.local/share` when unset) (user guide: `INSTALL.md`); `VkLayer_vkframegen_x2.json` is the manifest template; `flake.nix` is the dev shell and the layer package.
+- Repository root — `install.sh` installs the built library and manifest into `$XDG_DATA_HOME/vulkan/explicit_layer.d` (`~/.local/share` when unset or empty) (user guide: `INSTALL.md`); `VkLayer_vkframegen_x2.json` is the manifest template; `flake.nix` is the dev shell and the layer package.
 - `benches/` — criterion benchmarks (engine, present, layer).
 - `tests/` — integration tests that need their own process (process-global state such as the environment, or their own Vulkan device). `fixtures/shaders/` holds the reference blobs, extracted from `Lossless.dll` by `cargo xtask extract` and committed (`extract --check` keeps them in step with the DLL); `shader_parity` drives each of them and the module that ships over identical inputs and compares the outputs; `common/shader_cases.rs` holds the blob reflection it shares, `common/require_gpu.rs` the skip handling of the GPU tests; `engine_throughput` guards the engine's frame time.
 - `xtask/` — project automation (`cargo xtask <task>`, aliased in `.cargo/config.toml`), matklad cargo-xtask style; extend it instead of adding scripts. `xtask/src/extract/pe.rs` reads the `RCDATA` resources out of the DLL. `xtask/vendor/dxbc/` holds DXVK's DXBC translator (vendored from lsfg-vk, unmodified, with its licences) and `translate.cpp`, the command-line front end that `extract` builds with `c++` and runs on one blob at a time; see its README.
