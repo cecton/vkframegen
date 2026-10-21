@@ -140,7 +140,7 @@ pub mod log;
     "name": "VK_LAYER_vkframegen_x2",
     "type": "GLOBAL",
     "api_version": "1.4.313",
-    "library_path": "/home/cecile/repos/vkframegen/target/release/libvkframegen_x2.so",
+    "library_path": "/path/to/vkframegen/target/release/libvkframegen_x2.so",
     "implementation_version": "1",
     "description": "VkFrameGen x2 frame generation layer",
     "functions": {
@@ -160,7 +160,7 @@ set -euo pipefail
 mkdir -p ~/.local/share/vulkan/implicit_layer.d
 cp target/release/libvkframegen_x2.so ~/.local/share/vulkan/implicit_layer.d/
 cp VkLayer_vkframegen_x2.json ~/.local/share/vulkan/implicit_layer.d/
-sed -i 's|/home/cecile/repos/vkframegen/target/release|'"$HOME"'/.local/share/vulkan/implicit_layer.d|' \
+sed -i 's|/path/to/vkframegen/target/release|'"$HOME"'/.local/share/vulkan/implicit_layer.d|' \
   ~/.local/share/vulkan/implicit_layer.d/VkLayer_vkframegen_x2.json
 echo "installed to ~/.local/share/vulkan/implicit_layer.d"
 ```
@@ -377,7 +377,7 @@ int main(int argc, char** argv) {
 }
 ```
 
-- [ ] **Step 3: Build + run:** `cd /tmp/vkfg_shadertool && cmake -B build && cmake --build build && ./build/tool /home/cecile/repos/vkframegen/src/shaders/`. Verify: 26 files ≥ 300 bytes each; each starts with magic `07 23 0F` (SPIR-V little endian) — `for f in *.spv; do xxd -l4 $f; done`.
+- [ ] **Step 3: Build + run:** `cd /tmp/vkfg_shadertool && cmake -B build && cmake --build build && ./build/tool /path/to/vkframegen/src/shaders/`. Verify: 26 files ≥ 300 bytes each; each starts with magic `07 23 0F` (SPIR-V little endian) — `for f in *.spv; do xxd -l4 $f; done`.
 
 - [ ] **Step 4: Diff-check** — for 2-3 blobs (e.g. alpha2, generate), compare against reference-runtime SPIR-V (can extract via reference `Extract::translateShader` called with same input in a debugger session, or trust byte-identical trans.cpp port). Byte equality not required vs upstream binary release; internal consistency is the gate.
 
