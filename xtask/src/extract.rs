@@ -63,8 +63,9 @@ const SHADERS: &[(&str, u32)] = &[
 ];
 
 /// Extract every shader from the DLL into `fixtures`. With `check`, compare
-/// instead and fail when a fixture differs, so the committed blobs cannot drift
-/// from the DLL unnoticed.
+/// instead and fail when a fixture differs or is missing, so the extracted
+/// blobs cannot drift from the DLL unnoticed and a fresh clone does not look
+/// up to date.
 pub fn extract(
     root: &Path,
     fixtures: &Path,
@@ -108,12 +109,26 @@ pub fn extract(
         translated.push((name, fresh));
     }
 
+    // the fixtures directory is not in the repository (it is gitignored), so a
+    // fresh clone has to create it; `--check` only reads, so it creates
+    // nothing: an empty directory left behind by a check would look like an
+    // extraction that happened but wrote no blob
+    if !check {
+        fs::create_dir_all(fixtures).map_err(|e| format!("create {}: {e}", fixtures.display()))?;
+    }
+
     let mut mismatched = Vec::new();
+    let mut missing = Vec::new();
     for (name, fresh) in &translated {
         let fixture = fixtures.join(format!("{name}.spv"));
         if check {
-            if fs::read(&fixture).ok().as_deref() != Some(fresh.as_slice()) {
-                mismatched.push(*name);
+            match fs::read(&fixture) {
+                Ok(old) if old == *fresh => {}
+                Ok(_) => mismatched.push(*name),
+                // the fixtures are gitignored: a fresh clone has none, which
+                // is not the same as a fixture that drifted from the DLL
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(*name),
+                Err(e) => return Err(format!("read {}: {e}", fixture.display())),
             }
         } else {
             fs::write(&fixture, fresh).map_err(|e| format!("write {}: {e}", fixture.display()))?;
@@ -122,13 +137,20 @@ pub fn extract(
     }
 
     if check {
-        if mismatched.is_empty() {
+        if mismatched.is_empty() && missing.is_empty() {
             println!(
                 "{}: up to date ({} shaders)",
                 fixtures.display(),
                 SHADERS.len()
             );
             Ok(())
+        } else if mismatched.is_empty() {
+            Err(format!(
+                "{}: {} fixtures are missing ({}): run `cargo xtask extract` to produce them",
+                fixtures.display(),
+                missing.len(),
+                missing.join(", ")
+            ))
         } else {
             Err(format!(
                 "fixtures differ from {}: {}\nrun `cargo xtask extract` to regenerate them",

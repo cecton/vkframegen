@@ -52,9 +52,11 @@ generate): `mipmaps`, `alpha0..alpha3`, `beta0..beta4`, `gamma0..gamma4`,
 `shaders/fgi`; `cargo xtask shaders` compiles it into one SPIR-V module per
 shader under `src/shaders/`, committed and embedded with `include_bytes!`, so
 building the layer needs no shader compiler. Binding indices already match the
-layer's descriptor layout. The original SPIR-V blobs are kept unchanged in
+layer's descriptor layout. The original SPIR-V blobs are extracted locally from
+the user's `Lossless.dll` by `cargo xtask extract` into gitignored
 `tests/fixtures/shaders/` as the reference `shader_parity` compares the
-shipped modules against; nothing is translated at app runtime.
+shipped modules against (run `cargo xtask extract` first, or the test skips
+itself); nothing is translated at app runtime.
 
 ### Layer stalk
 
@@ -91,7 +93,7 @@ Public surface mirrors the reference backend exactly:
 `initialize / createContext / presentContext / deleteContext / finalize`.
 Objects ported from the reference backend: Image, Semaphore, Fence,
 CommandBuffer(+pool), DescriptorPool, Pipeline, ShaderModule, ShaderPool
-(loads the committed blobs by name), ResourcePool.
+(loads the committed shipped modules by name), ResourcePool.
 
 Input/output images are created as external-memory (opaque FD) images; the
 layer copies game frames into imported inputs and exported outputs into

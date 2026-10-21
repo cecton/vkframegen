@@ -1,6 +1,6 @@
 //! `cargo xtask transpile`: SPIR-V compute modules → rust-gpu shader sources.
 //!
-//! The committed blobs are DXBC-to-SPIR-V translations: one straight-line
+//! The reference blobs are DXBC-to-SPIR-V translations: one straight-line
 //! `cs_main` over private `vec4` registers (`r#`), a constant buffer (`cb0`),
 //! samplers (`s#`), sampled textures (`t#`), storage images (`u#`) and an
 //! optional workgroup array (`g0`), with only flat if / if-else blocks and no
@@ -30,14 +30,22 @@ type Result<T> = std::result::Result<T, String>;
 
 /// Transpile every `<src>/*.spv` into `<dst>/<name>.rs`, then rustfmt them.
 pub fn transpile(root: &Path, src: &Path, dst: &Path) -> Result<()> {
-    let mut inputs: Vec<_> = fs::read_dir(src)
-        .map_err(|e| format!("read {}: {e}", src.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "spv"))
-        .collect();
+    let mut inputs: Vec<_> = match fs::read_dir(src) {
+        Ok(entries) => entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "spv"))
+            .collect(),
+        // the reference blobs are gitignored: an absent directory means
+        // `cargo xtask extract` has not run
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("read {}: {e}", src.display())),
+    };
     inputs.sort();
     if inputs.is_empty() {
-        return Err(format!("no .spv files in {}", src.display()));
+        return Err(format!(
+            "no .spv files in {}: run `cargo xtask extract` to produce the reference blobs",
+            src.display()
+        ));
     }
     let mut written = Vec::new();
     for path in inputs {

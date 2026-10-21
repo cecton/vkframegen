@@ -4,14 +4,17 @@
 //! Own test binary: it creates its own Vulkan device, which would race the
 //! process-global engine state the unit tests use, and it needs a GPU.
 //!
-//! The reference blobs live in `tests/fixtures/shaders` and are never
-//! rewritten: they are the baseline that says the port still computes what the
-//! original DXBC translation computed. The candidate is what the engine ships,
-//! `src/shaders`, written by `cargo xtask shaders`.
+//! The reference blobs are extracted locally from `Lossless.dll` into
+//! `tests/fixtures/shaders` (gitignored) by `cargo xtask extract`, which must
+//! run before the parity tests; a missing blob is skipped like a missing
+//! shipped module. They are the baseline that says the port still computes
+//! what the original DXBC translation computed. The candidate is what the
+//! engine ships, `src/shaders`, embedded and committed.
 //!
-//! Skipped, with a message, when no Vulkan device is available or when the
-//! shipped modules are missing because `cargo xtask shaders` has not run; a
-//! failure instead under `VKFRAMEGEN_REQUIRE_GPU=1`.
+//! Skipped, with a message, when no Vulkan device is available, when the
+//! shipped modules are missing because `cargo xtask shaders` has not run, or
+//! when a reference blob is missing because `cargo xtask extract` has not
+//! run; a failure instead under `VKFRAMEGEN_REQUIRE_GPU=1`.
 //!
 //! Run: `cargo test --test shader_parity -- --nocapture`
 //!
@@ -64,11 +67,12 @@ mod require_gpu;
 
 use cases::{Kind, bindings};
 
-/// Entry point of every committed blob; a rust-gpu build names it after the
+/// Entry point of every reference blob; a rust-gpu build names it after the
 /// shader instead.
 const BLOB_ENTRY: &str = "main";
-/// The reference blobs, kept unchanged as the comparison baseline: the port
-/// is only trustworthy while it is measured against what shipped before it.
+/// The reference blobs, extracted from `Lossless.dll` and kept unchanged as
+/// the comparison baseline: the port is only trustworthy while it is measured
+/// against what shipped before it.
 const FIXTURES: &str = "tests/fixtures/shaders";
 /// The modules the engine embeds, written by `cargo xtask shaders`.
 const SHIPPED: &str = "src/shaders";
@@ -105,7 +109,7 @@ struct Case {
     filter_step: bool,
 }
 
-/// The 26 committed shaders.
+/// The 26 shaders, one case each.
 ///
 /// The sizes are deliberately not multiples of the 8x8 workgroup: the
 /// out-of-bounds guard and the edge clamping are where a transcription bug
@@ -1188,9 +1192,16 @@ fn workgroup(blob: &[u8]) -> (u32, u32, u32) {
     panic!("no LocalSize in the module");
 }
 
-fn reference(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{FIXTURES}/{name}.spv"))
-        .unwrap_or_else(|e| panic!("read {FIXTURES}/{name}.spv: {e}"))
+/// The reference blob, or `None` when it has not been extracted yet (the
+/// fixtures are gitignored: `cargo xtask extract` produces them).
+fn reference(name: &str) -> Option<Vec<u8>> {
+    match std::fs::read(format!("{FIXTURES}/{name}.spv")) {
+        Ok(blob) => Some(blob),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        // a read error that is not a missing file is a real failure, not a
+        // reason to skip the comparison
+        Err(e) => panic!("read {FIXTURES}/{name}.spv: {e}"),
+    }
 }
 
 /// The module the engine loads, as committed by `cargo xtask shaders`.
@@ -1221,9 +1232,14 @@ fn check(name: &str) {
         ));
         return;
     };
+    let Some(blob) = reference(name) else {
+        require_gpu::skip(&format!(
+            "{name}: skipped, {FIXTURES}/{name}.spv missing (run `cargo xtask extract`)"
+        ));
+        return;
+    };
     let Some(gpu) = gpu() else { return };
 
-    let blob = reference(name);
     let layout = bindings(&blob);
     let local = workgroup(&blob);
     // the rust-gpu module must declare the same resources: a binding that
@@ -1459,21 +1475,49 @@ parity_tests! {
     parity_mipmaps => "mipmaps",
 }
 
-/// The case table must cover every committed blob, in both directions.
+/// The case table must cover every shipped module, in both directions. When
+/// the fixtures are not extracted yet, only the shipped side can be checked.
 #[test]
-fn cases_match_the_committed_blobs() {
-    let mut blobs: Vec<String> = std::fs::read_dir(FIXTURES)
-        .expect("read the fixtures directory")
+fn cases_match_the_shipped_modules() {
+    let mut module_names: Vec<String> = std::fs::read_dir(SHIPPED)
+        .expect("read the shipped directory")
         .filter_map(|e| e.ok())
         .filter_map(|e| {
             let path = e.path();
             (path.extension()? == "spv").then(|| path.file_stem()?.to_str().map(str::to_owned))?
         })
         .collect();
-    blobs.sort();
+    module_names.sort();
     let mut listed: Vec<String> = CASES.iter().map(|c| c.name.to_owned()).collect();
     listed.sort();
-    assert_eq!(blobs, listed, "CASES and the fixtures disagree");
+    assert_eq!(
+        module_names, listed,
+        "CASES and the shipped modules disagree"
+    );
+
+    let mut blobs: Vec<String> = match std::fs::read_dir(FIXTURES) {
+        Ok(entries) => entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let path = e.path();
+                (path.extension()? == "spv")
+                    .then(|| path.file_stem()?.to_str().map(str::to_owned))?
+            })
+            .collect(),
+        // the fixtures are gitignored: an absent directory means
+        // `cargo xtask extract` has not run, not that the case table drifted.
+        // Any other error is a real failure, not a reason to skip the check.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("read {FIXTURES}: {e}"),
+    };
+    if blobs.is_empty() {
+        eprintln!(
+            "fixtures not extracted; fixture coverage not checked (run `cargo xtask extract`)"
+        );
+        return;
+    }
+    blobs.sort();
+    assert_eq!(blobs, listed, "CASES and the extracted fixtures disagree");
 }
 
 /// The comparison itself, without a GPU: rounding within tolerance is
