@@ -16,8 +16,9 @@ shaders are shipped pre-converted; the host DLL is never touched at runtime.
 ## Non-goals
 
 - No multiplier other than x2.
-- No PE parsing, no DXBC translation, no external DLL dependency at runtime,
-  no shader-extraction tool shipped in the repository.
+- No PE parsing, no DXBC translation, no external DLL dependency at runtime.
+  The reference blobs are rebuilt from the DLL by `cargo xtask extract`, a
+  dev-only task in `xtask/`; the shipped layer contains none of it.
 - No configuration file, no per-game profile system.
 - No UI.
 

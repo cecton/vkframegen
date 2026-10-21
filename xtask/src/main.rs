@@ -6,6 +6,7 @@ use std::{env, fs};
 
 use spirv_builder::{Capability, SpirvBuilder};
 
+mod extract;
 mod transpile;
 
 const USAGE: &str = "usage: cargo xtask <task>
@@ -13,12 +14,16 @@ const USAGE: &str = "usage: cargo xtask <task>
 tasks:
   shaders            build the rust-gpu shader crate shaders/fgi into src/shaders/<entry>.spv
   shaders --check    rebuild and fail if the committed modules are out of date
-  transpile          regenerate shaders/fgi/src/<name>.rs from tests/fixtures/shaders";
+  transpile          regenerate shaders/fgi/src/<name>.rs from tests/fixtures/shaders
+  extract [--dll PATH] [--check]
+                     regenerate tests/fixtures/shaders from Lossless.dll (found under the
+                     Steam libraries unless --dll names it); --check fails if they differ";
 
 /// Where the built modules are committed and loaded from, relative to the
 /// workspace root.
 const SHIPPED: &str = "src/shaders";
-/// The reference blobs the rust-gpu port is compared against, kept unchanged.
+/// The reference blobs the rust-gpu port is compared against, extracted from
+/// the DLL by `cargo xtask extract`.
 const FIXTURES: &str = "tests/fixtures/shaders";
 
 fn main() -> ExitCode {
@@ -33,6 +38,7 @@ fn main() -> ExitCode {
             let root = root();
             transpile::transpile(&root, &root.join(FIXTURES), &root.join("shaders/fgi/src"))
         }
+        Some("extract") => extract_args(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;
@@ -45,6 +51,27 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Parse the arguments of `extract` and run it.
+fn extract_args(args: &[String]) -> Result<(), String> {
+    let root = root();
+    let mut dll = None;
+    let mut check = false;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--check" => check = true,
+            "--dll" => {
+                let path = rest
+                    .next()
+                    .ok_or_else(|| format!("--dll needs a path\n{USAGE}"))?;
+                dll = Some(PathBuf::from(path));
+            }
+            other => return Err(format!("unknown `extract` argument {other:?}\n{USAGE}")),
+        }
+    }
+    extract::extract(&root, &root.join(FIXTURES), dll, check)
 }
 
 fn root() -> PathBuf {
