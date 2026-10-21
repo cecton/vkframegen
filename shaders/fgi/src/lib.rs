@@ -1,6 +1,7 @@
 //! rust-gpu compute shaders of the fgi engine, one entry point per module,
-//! named after the shader (`alpha0` … `mipmaps`). The shader modules were
-//! transpiled from the reference SPIR-V blobs by `cargo xtask transpile`;
+//! named after the shader (`alpha0` … `mipmaps`). The shader modules are
+//! generated (and gitignored): `cargo xtask transpile` writes them from the
+//! reference SPIR-V blobs that `cargo xtask extract` takes out of the DLL;
 //! `ops` holds the hand-written primitives they share.
 
 #![no_std]

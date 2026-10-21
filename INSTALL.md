@@ -10,8 +10,10 @@ the layer by name; other applications never load it.
 - The build tools and the pinned nightly Rust toolchain. `nix develop` in the
   repository provides all of them, including the Vulkan headers, `vulkaninfo`
   and a C++ compiler.
-- Only for regenerating the reference shaders (`cargo xtask extract`): Lossless
-  Scaling's `Lossless.dll`. Installing does not need it.
+- Lossless Scaling's `Lossless.dll` (from your own Steam install). The
+  repository contains no shader binaries: step 2 generates all of them from
+  this file, so the layer cannot be built without it. It is the only thing you
+  must provide.
 
 ## 1. Get the source
 
@@ -23,7 +25,35 @@ cd vkframegen
 nix develop
 ```
 
-## 2. Build
+## 2. Generate the shaders
+
+The repository holds no generated shaders; they are generated from your copy of
+`Lossless.dll`. Inside `nix develop`, from the repository root, run the three
+commands in this order:
+
+```sh
+cargo xtask extract --dll "/path/to/Lossless Scaling/Lossless.dll"
+cargo xtask transpile
+cargo xtask shaders
+```
+
+With a default Steam install on Linux the DLL is
+`~/.local/share/Steam/steamapps/common/Lossless Scaling/Lossless.dll`. Without
+`--dll`, `extract` searches the usual Steam libraries and fails if it finds
+nothing.
+
+- `extract` writes the 26 reference shaders to `tests/fixtures/shaders/`.
+- `transpile` turns them into Rust sources in `shaders/fgi/src/`.
+- `shaders` compiles those into `src/shaders/*.spv`; the first run builds the
+  rust-gpu backend and takes a couple of minutes.
+
+All of this output is gitignored. Run `cargo xtask extract --dll "..." --check`
+at any time to compare the extracted shaders with the DLL. The repository was
+verified against a DLL with SHA-256
+`626b196d799606cd4250b7b29e04228692ab70cf56a5d1bbb56d748c8219f0eb`; another
+version may produce different shaders.
+
+## 3. Build
 
 From the repository root, inside `nix develop`:
 
@@ -31,10 +61,12 @@ From the repository root, inside `nix develop`:
 cargo build --release
 ```
 
-This produces `target/release/libvkframegen_x2.so`. If `CARGO_TARGET_DIR` is
+Until step 2 has run, this fails at compile time with a `couldn't read` error for
+a missing `src/shaders/<name>.spv`.
+It produces `target/release/libvkframegen_x2.so`. If `CARGO_TARGET_DIR` is
 set, the library is written there instead, and `install.sh` looks for it there.
 
-## 3. Install
+## 4. Install
 
 ```sh
 /path/to/vkframegen/install.sh
@@ -48,7 +80,7 @@ matter where the repository is.
 
 The install is a copy, not a link. Run `install.sh` again after every rebuild.
 
-## 4. Check the install
+## 5. Check the install
 
 Ask the loader for the layer and read the layer's own startup line:
 
@@ -61,7 +93,7 @@ The expected line ends with `config: active (flow_scale=1.0, hdr=false)`. With
 `VKFRAMEGEN_DISABLE=1` added to the command, it ends with `config: inert`.
 Without `VK_INSTANCE_LAYERS`, the layer is not loaded and prints nothing.
 
-## 5. Use it
+## 6. Use it
 
 Start an application with the layer requested:
 
@@ -82,17 +114,18 @@ in `AGENTS.md`. The most useful ones:
 
 ## Troubleshooting
 
-- **`install.sh` says there is no library.** Run `cargo build --release` from
-  the repository root first.
+- **`install.sh` says there is no library.** Run steps 2 and 3
+  (generate the shaders, `cargo build --release`) first.
 - **No `config:` line.** Either the layer was not requested, or the loader could
-  not load it. Run the check from step 4 with `VK_LOADER_DEBUG=layer` added and
+  not load it. Run the check from step 5 with `VK_LOADER_DEBUG=layer` added and
   `grep "config:"` replaced by `grep "config:\|vkframegen_x2"`. A `was not found`
   message means the loader does not see the manifest: check that `install.sh`
   ran for the same `$XDG_DATA_HOME` (or `~/.local/share`). A `cannot open shared
   object file` message means the manifest's `library_path` names a missing file:
   run `install.sh` again.
-- **After updating the repository.** Run `git pull`, then `cargo build --release`,
-  then `install.sh`.
+- **After updating the repository.** Run `git pull`. If it changed `xtask/` or
+  `shaders/fgi/`, repeat the commands of step 2, then run `cargo build --release`
+  and `install.sh`.
 
 ## Uninstall
 

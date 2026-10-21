@@ -10,7 +10,7 @@
     flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = { self, nixpkgs, rust-overlay, flake-utils, ... }:
+  outputs = { nixpkgs, rust-overlay, flake-utils, ... }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) ]; };
@@ -39,35 +39,5 @@
             export CPATH=${pkgs.vulkan-headers}/include''${CPATH:+:$CPATH}
           '';
         };
-
-        # offline, sandboxed build straight from Cargo.lock — same cdylib
-        # `cargo build --release` puts in target/release/libvkframegen_x2.so
-        packages.layer-lib = (pkgs.makeRustPlatform {
-          cargo = rustToolchain;
-          rustc = rustToolchain;
-        }).buildRustPackage {
-          pname = "vkframegen-x2";
-          version = "0.1.0";
-          src = self;
-          cargoLock.lockFile = ./Cargo.lock;
-
-          # library only: benches are not built here — the present bench
-          # rebuilds the cdylib from inside the bench process, which nothing
-          # in the build graph needs; unit tests + tests/engine_guard are
-          # CPU-only and still run in the check phase
-          cargoBuildFlags = [ "--lib" ];
-          doCheck = true;
-
-          postInstall = ''
-            # manifest copy whose library_path points at the store output:
-            # XDG_DATA_DIRS=$out/share:$XDG_DATA_DIRS tests the layer without
-            # touching ~/.local/share/vulkan/explicit_layer.d
-            mkdir -p $out/share/vulkan/explicit_layer.d
-            sed "s|@LIBRARY_PATH@|$out/lib/libvkframegen_x2.so|" \
-              VkLayer_vkframegen_x2.json \
-              > $out/share/vulkan/explicit_layer.d/VkLayer_vkframegen_x2.json
-          '';
-        };
-        packages.default = self.packages.${system}.layer-lib;
       });
 }

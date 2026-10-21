@@ -10,8 +10,9 @@ frame per presented real frame) to any Vulkan app. Loaded only when requested
 (`VK_INSTANCE_LAYERS`); `VKFRAMEGEN_DISABLE=1` makes a loaded layer inert. No overlays, no scaling, no FPS caps, no other feature.
 
 Reference implementation: a local C++ layer checkout, trimmed to its performance-mode
-path (the 3.1p backend). Reference redistributed frame-generation compute
-shaders are shipped pre-converted; the host DLL is never touched at runtime.
+path (the 3.1p backend). The reference's frame-generation compute shaders are
+not redistributed: the layer embeds shaders generated from the user's own
+`Lossless.dll`, and the host DLL is never touched at runtime.
 
 ## Non-goals
 
@@ -42,7 +43,7 @@ Modules:
   the only place besides the FFI shims allowed to hold unsafe.
 - `config.rs` — env parsing.
 - `log.rs` — sinks + level filtering.
-- `shaders/` — committed rust-gpu `.spv` modules embedded with `include_bytes!`.
+- `shaders/` — generated (gitignored) rust-gpu `.spv` modules embedded with `include_bytes!`.
 
 ### Shaders
 
@@ -50,8 +51,9 @@ Modules:
 generate): `mipmaps`, `alpha0..alpha3`, `beta0..beta4`, `gamma0..gamma4`,
 `delta0..delta9`, `generate`. Their source is Rust in the rust-gpu crate
 `shaders/fgi`; `cargo xtask shaders` compiles it into one SPIR-V module per
-shader under `src/shaders/`, committed and embedded with `include_bytes!`, so
-building the layer needs no shader compiler. Binding indices already match the
+shader under `src/shaders/` (gitignored), embedded with `include_bytes!`; the
+user's `Lossless.dll` is the only input to the chain `extract` → `transpile` →
+`shaders`, which runs before the layer builds. Binding indices already match the
 layer's descriptor layout. The original SPIR-V blobs are extracted locally from
 the user's `Lossless.dll` by `cargo xtask extract` into gitignored
 `tests/fixtures/shaders/` as the reference `shader_parity` compares the
@@ -93,7 +95,7 @@ Public surface mirrors the reference backend exactly:
 `initialize / createContext / presentContext / deleteContext / finalize`.
 Objects ported from the reference backend: Image, Semaphore, Fence,
 CommandBuffer(+pool), DescriptorPool, Pipeline, ShaderModule, ShaderPool
-(loads the committed shipped modules by name), ResourcePool.
+(loads the generated shipped modules by name), ResourcePool.
 
 Input/output images are created as external-memory (opaque FD) images; the
 layer copies game frames into imported inputs and exported outputs into
@@ -134,8 +136,9 @@ Env vars (exact, final):
 | `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0 |
 | `VKFRAMEGEN_HDR` | `1` = R8G8B8A8_UNORM path, default off (R16G16B16A16 SFLOAT) |
 
-No path variable exists in the runtime contract; shader conversion is a
-maintainer task only.
+No path variable exists in the runtime contract; shader generation is a
+build-time step (`cargo xtask extract --dll`, `transpile`, `shaders`) that the
+user runs once against their `Lossless.dll` (see INSTALL.md).
 
 Inert mode guarantee: with `VKFRAMEGEN_DISABLE=1`, the constructor does nothing but
 remember that fact; every hooked fn forwards to the next layer without

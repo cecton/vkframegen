@@ -13,7 +13,7 @@ lib="$target/release/libvkframegen_x2.so"
 dest="${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/explicit_layer.d"
 
 if [[ ! -f "$lib" ]]; then
-  echo "no $lib: run 'cargo build --release' in $root first" >&2
+  echo "no $lib: generate the shaders and run 'cargo build --release' in $root first (see INSTALL.md, steps 2 and 3)" >&2
   exit 1
 fi
 

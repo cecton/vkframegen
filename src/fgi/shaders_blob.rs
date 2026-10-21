@@ -1,4 +1,4 @@
-/// Compute entry point of every committed module: the rust-gpu build names it
+/// Compute entry point of every shipped module: the rust-gpu build names it
 /// after the shader (the reference blobs called theirs `main`). The engine
 /// hands this to `Pipeline::new`, so the name has to follow whatever ships.
 /// `entry_points_match_spirv` below keeps the table honest against the bytes.
@@ -199,7 +199,7 @@ fn names() -> Vec<String> {
 }
 
 /// Ground-truth check of the hand-written descriptor tables in `fgi::pass`:
-/// a minimal SPIR-V reflection of each committed blob (set 0 bindings and
+/// a minimal SPIR-V reflection of each shipped module (set 0 bindings and
 /// their descriptor kinds) must match the table the pass builds its set
 /// layout from. A mismatch is a GPU-side bug (wrong layout binding type).
 #[cfg(test)]
@@ -330,7 +330,7 @@ mod reflect {
         assert!(errs.is_empty(), "{}", errs.join("\n"));
     }
 
-    /// The string table above must equal what each committed module actually
+    /// The string table above must equal what each shipped module actually
     /// declares: a shader whose entry point moved would otherwise fail only
     /// at pipeline creation, on the GPU.
     #[test]
