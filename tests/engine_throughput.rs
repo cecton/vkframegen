@@ -45,7 +45,13 @@ const HEIGHT: u32 = 1080;
 /// Presents timed, after the warm-up: long enough that one scheduling hiccup
 /// cannot dominate the mean, short enough to keep the test around a second.
 const ITERS: u32 = 200;
-const WARMUP: u32 = 30;
+/// Minimum time spent generating frames before the timed ones. A fixed
+/// handful of frames (~15 ms) left the GPU at whatever clock it idled at, and
+/// the mean then came out at either ~440 or ~533 µs depending on that state.
+const WARMUP: Duration = Duration::from_millis(500);
+/// Presents per warm-up batch, drained before the next one so the warm-up
+/// never queues more work than the timed loop does.
+const WARMUP_BATCH: u32 = 30;
 
 /// Ceiling for one generated frame, mean of `ITERS` back-to-back presents.
 ///
@@ -113,8 +119,12 @@ fn one_frame_stays_under_the_ceiling() {
         }
     };
 
-    for _ in 0..WARMUP {
-        present(id);
+    let warmup = Instant::now();
+    while warmup.elapsed() < WARMUP {
+        for _ in 0..WARMUP_BATCH {
+            present(id);
+        }
+        fgi::wait_idle().expect("wait_idle during warm-up");
     }
 
     // GPU-bound throughput: submit back to back, drain once. Timing the
