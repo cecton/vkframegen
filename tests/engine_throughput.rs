@@ -16,9 +16,9 @@
 //! which is the right tool for tuning but needs a human to save the baseline
 //! and interpret the report. This test has to fail on its own, so it states
 //! one absolute bound instead. That bound sits above run-to-run and
-//! card-to-card variance, so it only catches regressions of roughly 25% or
+//! card-to-card variance, so it only catches regressions of roughly 30% or
 //! more: a dispatch grid that grew, a cache that stopped hitting, a pass that
-//! runs twice. Losing the fused multiply-adds costs about 10% and is below its
+//! runs twice. Losing the fused multiply-adds costs about 11% and is below its
 //! resolution (see [`CEILING`]).
 //!
 //! ## Wall-clock bound
@@ -55,10 +55,11 @@ const WARMUP_BATCH: u32 = 30;
 
 /// Ceiling for one generated frame, mean of `ITERS` back-to-back presents.
 ///
-/// Reference on an RX 6900 XT (RADV NAVI21): ~440 µs with the rust-gpu
-/// shaders, ~484 µs with the original `NoContraction` blobs. Both pass: the
-/// bound is ~27% above the reference so that it holds on a slower card of the
-/// same class, which puts the ~10% of lost multiply-add fusion out of reach.
+/// Reference on an RX 6900 XT (RADV NAVI21), after the warm-up: ~426 µs with
+/// the rust-gpu shaders, ~474 µs with the original `NoContraction` blobs.
+/// Both pass: the bound is ~31% above the reference so that it holds on a
+/// slower card of the same class, which puts the ~11% of lost multiply-add
+/// fusion out of reach.
 const CEILING: Duration = Duration::from_micros(560);
 
 /// Present once with the engine's `-1` fd sentinels (plain images, no
