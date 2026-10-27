@@ -1,13 +1,27 @@
-"""TinyIFNet: RIFE's coarse-to-fine structure shrunk to the layer's budget.
+"""TinyIFNet: RIFE's coarse-to-fine structure shrunk to the layer's budget,
+with a per-frame feature encoder and a timestep input.
 
-Each block reads the two frames at pyramid level L (1/2^L), warped by the
-current motion estimate, plus that estimate (two motion fields and a blend
-mask logit); a stride-2 convolution takes it to level L+1, residual 3x3
-convolutions refine it, and a transposed convolution brings a correction of
-the estimate back to level L. The last estimate is upsampled to the frame,
-where both frames are warped and blended. Apart from the first pyramid level
-(2x2 averages of the frames), which reads them once, the full-resolution
-work is that warp and blend. shaders/fgi/src/tiny.rs runs the same network.
+The encoder turns each frame, once, into a pyramid of `feat`-channel features
+at levels 2 to 5 (level L is 1/2^L of the frame): the frame's 2x2 average
+(level 1), then per level a stride-2 3x3 convolution and a residual one. The
+engine encodes each real frame when it arrives and keeps the last two
+encodings, so a frame is encoded once although two frame pairs use it.
+
+The blocks then estimate, for the frame at time `t` between the previous
+frame `a` (t = 0) and the next frame `b` (t = 1), two motion fields (where
+each of its pixels comes from in `a` and in `b`) and a blend mask logit,
+coarse to fine. Each block reads both frames' features at its level L,
+warped by the current estimate, that estimate, and `t`; a stride-2
+convolution takes it to level L+1, residual 3x3 convolutions refine it, and
+a transposed convolution brings a correction of the estimate back to level
+L. The last estimate is upsampled to the frame, where both frames are warped
+and blended. The blocks run once per generated frame, since they depend on
+`t`.
+
+Channel order is the shaders' four-channel groups: block 0 reads
+[a features | b features | t, 0, 0, 0], the others [warped a features |
+warped b features | motion a.xy, b.xy | mask, t, 0, 0].
+shaders/fgi/src/tiny.rs runs the same network.
 """
 
 import torch
@@ -28,6 +42,43 @@ class ResConv(nn.Module):
         return self.act(self.conv(x) * self.beta + x)
 
 
+class StrideConv(nn.Conv2d):
+    """A stride-2 3x3 convolution with zero padding, computed as unfold and
+    matrix product: the same arithmetic as `nn.Conv2d`, which ROCm runs
+    about three times slower on the encoder's few-channel, high-resolution
+    maps. Same parameters, so checkpoints and export.py do not see it."""
+
+    def __init__(self, cin, cout):
+        super().__init__(cin, cout, 3, 2, 1)
+
+    def forward(self, x):
+        n, _, h, w = x.shape
+        cols = F.unfold(x, 3, padding=1, stride=2)
+        y = torch.einsum("ok,nkl->nol", self.weight.reshape(self.out_channels, -1), cols)
+        return (y + self.bias[None, :, None]).reshape(n, -1, (h + 1) // 2, (w + 1) // 2)
+
+
+class Encoder(nn.Module):
+    """Frame -> {level: features}, levels 2..`top`."""
+
+    def __init__(self, feat, top):
+        super().__init__()
+        self.levels = nn.ModuleList(
+            [
+                nn.Sequential(StrideConv(3 if l == 2 else feat, feat), nn.LeakyReLU(0.2), ResConv(feat))
+                for l in range(2, top + 1)
+            ]
+        )
+
+    def forward(self, x):
+        x = F.avg_pool2d(x, 2)
+        out = {}
+        for level, enc in enumerate(self.levels, start=2):
+            x = enc(x)
+            out[level] = x
+        return out
+
+
 class Block(nn.Module):
     def __init__(self, cin, c, nres):
         super().__init__()
@@ -40,29 +91,38 @@ class Block(nn.Module):
         return y[:, :4], y[:, 4:5]
 
 
+def _plane(t, like):
+    """`t` (a number or one per batch item) as a channel shaped like `like`."""
+    t = torch.as_tensor(t, dtype=like.dtype, device=like.device).reshape(-1, 1, 1, 1)
+    return t.expand(like.shape[0], 1, like.shape[2], like.shape[3])
+
+
 class TinyIFNet(nn.Module):
     """`levels`: pyramid level of each block's input, coarse to fine;
-    `chans`: each block's width; `nres`: residual convolutions per block."""
+    `chans`: each block's width; `nres`: residual convolutions per block;
+    `feat`: feature channels per frame and level."""
 
-    def __init__(self, levels=(5, 4, 3, 2), chans=(24, 24, 16, 16), nres=2):
+    def __init__(self, levels=(5, 4, 3, 2), chans=(24, 24, 16, 16), nres=2, feat=4):
         super().__init__()
         self.levels = levels
-        self.blocks = nn.ModuleList([Block(6 if i == 0 else 11, c, nres) for i, c in enumerate(chans)])
+        self.encoder = Encoder(feat, max(levels))
+        self.blocks = nn.ModuleList(
+            [Block(2 * feat + 1 if i == 0 else 2 * feat + 6, c, nres) for i, c in enumerate(chans)]
+        )
 
-    def forward(self, a, b):
-        pa, pb = {0: a}, {0: b}
-        for level in range(1, max(self.levels) + 1):
-            pa[level] = F.avg_pool2d(pa[level - 1], 2)
-            pb[level] = F.avg_pool2d(pb[level - 1], 2)
+    def forward(self, a, b, t=0.5):
+        fa, fb = self.encoder(a), self.encoder(b)
         flow = mask = prev = None
         for block, level in zip(self.blocks, self.levels):
+            tt = _plane(t, fa[level])
             if flow is None:
-                flow, mask = block(torch.cat([pa[level], pb[level]], 1))
+                flow, mask = block(torch.cat([fa[level], fb[level], tt], 1))
             else:
                 k = 2 ** (prev - level)
                 flow = F.interpolate(flow, scale_factor=k, mode="bilinear", align_corners=False) * k
                 mask = F.interpolate(mask, scale_factor=k, mode="bilinear", align_corners=False)
-                df, dm = block(torch.cat([warp(pa[level], flow[:, :2]), warp(pb[level], flow[:, 2:]), flow, mask], 1))
+                x = torch.cat([warp(fa[level], flow[:, :2]), warp(fb[level], flow[:, 2:]), flow, mask, tt], 1)
+                df, dm = block(x)
                 flow, mask = flow + df, mask + dm
             prev = level
         k = 2 ** prev  # the flow is in pixels of level `prev`

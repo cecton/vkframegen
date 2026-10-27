@@ -18,6 +18,13 @@ DEV = "cuda"
 # overlay strip at the top, which the layer never sees in a game
 ROWS = slice(48, 1072)
 
+# The cases training and scoring draw from a 5-frame window (frames 0 to 4 of
+# a 120 fps recording): (spacing, middle). The two real frames are window
+# frames 0 and `spacing`, the generated one is frame `middle`, at time
+# middle / spacing: spacing 2 is x2 at 60 fps, 3 is x3 at 40 fps (both
+# generated frames), 4 is x4 at 30 fps (all three).
+CASES = ((2, 1), (3, 1), (3, 2), (4, 1), (4, 2), (4, 3))
+
 
 def root_arg(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument(
@@ -68,10 +75,11 @@ def pad64(x):
 
 
 @torch.no_grad()
-def run_teacher(net, a, b):
-    """a, b: N x 3 x H x W in [0, 1]. Returns (middle frame, flow N x 4 x H x W, mask)."""
+def run_teacher(net, a, b, t=0.5):
+    """a, b: N x 3 x H x W in [0, 1]; t: the time of the frame to generate,
+    0 at `a`, 1 at `b`. Returns (that frame, flow N x 4 x H x W, mask)."""
     x, (h, w) = pad64(torch.cat([a, b], 1))
-    flows, mask, merged = net(x, 0.5, [8, 4, 2, 1])
+    flows, mask, merged = net(x, t, [8, 4, 2, 1])
     return merged[3][..., :h, :w], flows[3][..., :h, :w], mask[..., :h, :w]
 
 

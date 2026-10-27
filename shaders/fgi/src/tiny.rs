@@ -1,30 +1,41 @@
 //! `tiny`: the open frame-generation network (TinyIFNet), as compute shaders.
 //!
 //! The network has RIFE's coarse-to-fine structure, shrunk for the frame
-//! budget of the layer (about 0.9 times the LSFG blobs' time per 1080p frame
-//! on the reference GPU); `train/` holds how it was trained, and
-//! `train/models/result.json` its log. Given the previous frame `a` and the
-//! next frame `b`, it estimates two motion fields: where each pixel of the
-//! middle frame comes from in `a`, and where it comes from in `b`. It also
-//! estimates a mask saying how much of each to take. The middle frame is then
-//! both inputs warped by their motion field and blended by the mask.
+//! budget of the layer, with a per-frame feature encoder and a timestep
+//! input; `train/` holds how it was trained, and `train/models/result.json`
+//! its log. Given the previous frame `a`, the next frame `b` and the time `t`
+//! of the frame to generate between them (the pass timestamp of the constant
+//! buffer, `(i + 1) / N` for generated frame `i` of multiplier `N`), it
+//! estimates two motion fields: where each pixel of the generated frame comes
+//! from in `a`, and where it comes from in `b`. It also estimates a mask
+//! saying how much of each to take. The generated frame is then both inputs
+//! warped by their motion field and blended by the mask.
 //!
-//! Every pass reads and writes images whose four channels hold four feature
-//! channels; a feature map of `4n` channels is `n` images, its *groups*. A
-//! convolution runs one thread per output group (the dispatch's `z`) and per
-//! output pixel, or per input pixel for the transposed convolution, which
-//! writes the 2×2 output pixels above it. The maps are small (level 6 of a
+//! Apart from the passes on the frames' colour (`tiny_pool`, `tiny_e2_down`,
+//! `tiny_blend`), every pass reads and writes images whose four channels hold
+//! four feature channels; a feature map of `4n` channels is `n` images, its
+//! *groups*. A convolution runs one thread per output group (the dispatch's
+//! `z`) and per output pixel, or per input pixel for the transposed
+//! convolution, which writes the 2×2 output pixels above it. The maps are small (level 6 of a
 //! 1080p frame is 30×17, width by height), and a thread computing every group
 //! would leave most of the GPU idle.
 //!
-//! 1. `tiny_pool` halves both frames five times: pyramid levels 1 to 5,
-//!    level `l` being `1/2^l` of the frame (2×2 averages, edges repeated).
-//! 2. Four blocks refine the estimate from level 5 to level 2. Block `k`
-//!    works at level `5 - k`:
-//!    - `tiny_prep*` builds its input (11 channels in 3 groups): both pyramid
-//!      levels warped by the estimate of the block before, upsampled ×2,
-//!      then that estimate itself. Block 0 has no estimate yet and takes the
-//!      two frames as they are (6 channels in 2 groups).
+//! Level `l` of the pyramid is `1/2^l` of the frame.
+//!
+//! 1. Once per real frame, for the new frame only (the engine keeps the last
+//!    two frames' features):
+//!    - `tiny_pool` halves it to level 1 (2×2 averages, edges repeated).
+//!    - `tiny_e{l}_down`, `tiny_e{l}_res` for levels 2 to 5: a stride-2 3×3
+//!      convolution with leaky ReLU from the level above (level 2 from the
+//!      colour at level 1), then a residual one: four feature channels per
+//!      level.
+//! 2. Once per generated frame, four blocks refine the estimate from level 5
+//!    to level 2. Block `k` works at level `5 - k`:
+//!    - `tiny_prep*` builds its input: block 0 takes both frames' features
+//!      and `t` (9 channels in 3 groups); the others both frames' features
+//!      warped by the estimate of the block before, upsampled ×2, then that
+//!      estimate itself and `t` (14 channels in 4 groups: `a` features, `b`
+//!      features, motion `a.xy b.xy`, then mask and `t`).
 //!    - `tiny_b*_down`: a stride-2 3×3 convolution with leaky ReLU, to
 //!      24 channels (blocks 0 and 1) or 16 (blocks 2 and 3) at half the
 //!      block's level.
@@ -129,34 +140,37 @@ fn half(t: &Tex, s: &Sampler, p: IVec2) -> Vec4 {
     sample_lod(t, s, (p * 2 + 1).as_vec2() / size_of(t).as_vec2(), 0.0)
 }
 
-/// One pyramid level of both frames: each texel the average of the 2×2
-/// texels below it, edges repeated.
+/// Pyramid level 1 of a frame: each texel the average of the 2×2 texels
+/// below it, edges repeated.
 #[spirv(compute(threads(8, 8, 1), entry_point_name = "tiny_pool"))]
 pub fn tiny_pool(
     #[spirv(descriptor_set = 0, binding = 0)] s: &Sampler,
-    #[spirv(descriptor_set = 0, binding = 1)] a: &Tex,
-    #[spirv(descriptor_set = 0, binding = 2)] b: &Tex,
-    #[spirv(descriptor_set = 0, binding = 3)] a_half: &Uav,
-    #[spirv(descriptor_set = 0, binding = 4)] b_half: &Uav,
+    #[spirv(descriptor_set = 0, binding = 1)] frame: &Tex,
+    #[spirv(descriptor_set = 0, binding = 2)] half_frame: &Uav,
     #[spirv(global_invocation_id)] id: UVec3,
 ) {
     let p = pixel(id);
-    if !inside(p, size_of_uav(a_half)) {
+    if !inside(p, size_of_uav(half_frame)) {
         return;
     }
-    unsafe {
-        a_half.write(p, half(a, s, p));
-        b_half.write(p, half(b, s, p));
-    }
+    unsafe { half_frame.write(p, half(frame, s, p)) };
 }
 
-/// Input of block 0: the two frames at level 5, channels (a.rgb, b.rgb).
+/// The time of the frame to generate, from the pass's constant buffer.
+#[inline(always)]
+fn timestamp(cb: &[Vec4; 3]) -> f32 {
+    cb[1].w
+}
+
+/// Input of block 0: both frames' features at level 5, then `t`.
 #[spirv(compute(threads(8, 8, 1), entry_point_name = "tiny_prep0"))]
 pub fn tiny_prep0(
-    #[spirv(descriptor_set = 0, binding = 0)] a: &Tex,
-    #[spirv(descriptor_set = 0, binding = 1)] b: &Tex,
-    #[spirv(descriptor_set = 0, binding = 2)] x0: &Uav,
-    #[spirv(descriptor_set = 0, binding = 3)] x1: &Uav,
+    #[spirv(uniform, descriptor_set = 0, binding = 0)] cb: &[Vec4; 3],
+    #[spirv(descriptor_set = 0, binding = 1)] a: &Tex,
+    #[spirv(descriptor_set = 0, binding = 2)] b: &Tex,
+    #[spirv(descriptor_set = 0, binding = 3)] x0: &Uav,
+    #[spirv(descriptor_set = 0, binding = 4)] x1: &Uav,
+    #[spirv(descriptor_set = 0, binding = 5)] x2: &Uav,
     #[spirv(global_invocation_id)] id: UVec3,
 ) {
     let p = pixel(id);
@@ -164,27 +178,29 @@ pub fn tiny_prep0(
     if !inside(p, size) {
         return;
     }
-    let (a, b) = (fetch(a, p, size), fetch(b, p, size));
     unsafe {
-        x0.write(p, Vec4::new(a.x, a.y, a.z, b.x));
-        x1.write(p, Vec4::new(b.y, b.z, 0.0, 0.0));
+        x0.write(p, fetch(a, p, size));
+        x1.write(p, fetch(b, p, size));
+        x2.write(p, Vec4::new(timestamp(cb), 0.0, 0.0, 0.0));
     }
 }
 
 /// Input of blocks 1 to 3 at their level: the estimate of the block before,
-/// upsampled ×2 (motion in pixels doubles), both frames warped by it, then
-/// the estimate itself: (warped a.rgb, warped b.rgb, motion a.xy, motion
-/// b.xy, mask).
+/// upsampled ×2 (motion in pixels doubles), both frames' features warped by
+/// it, the estimate itself and `t`: (warped a features, warped b features,
+/// motion a.xy b.xy, (mask, t, 0, 0)).
 #[spirv(compute(threads(8, 8, 1), entry_point_name = "tiny_prep"))]
 pub fn tiny_prep(
-    #[spirv(descriptor_set = 0, binding = 0)] s: &Sampler,
-    #[spirv(descriptor_set = 0, binding = 1)] a: &Tex,
-    #[spirv(descriptor_set = 0, binding = 2)] b: &Tex,
-    #[spirv(descriptor_set = 0, binding = 3)] flow: &Tex,
-    #[spirv(descriptor_set = 0, binding = 4)] mask: &Tex,
-    #[spirv(descriptor_set = 0, binding = 5)] x0: &Uav,
-    #[spirv(descriptor_set = 0, binding = 6)] x1: &Uav,
-    #[spirv(descriptor_set = 0, binding = 7)] x2: &Uav,
+    #[spirv(uniform, descriptor_set = 0, binding = 0)] cb: &[Vec4; 3],
+    #[spirv(descriptor_set = 0, binding = 1)] s: &Sampler,
+    #[spirv(descriptor_set = 0, binding = 2)] a: &Tex,
+    #[spirv(descriptor_set = 0, binding = 3)] b: &Tex,
+    #[spirv(descriptor_set = 0, binding = 4)] flow: &Tex,
+    #[spirv(descriptor_set = 0, binding = 5)] mask: &Tex,
+    #[spirv(descriptor_set = 0, binding = 6)] x0: &Uav,
+    #[spirv(descriptor_set = 0, binding = 7)] x1: &Uav,
+    #[spirv(descriptor_set = 0, binding = 8)] x2: &Uav,
+    #[spirv(descriptor_set = 0, binding = 9)] x3: &Uav,
     #[spirv(global_invocation_id)] id: UVec3,
 ) {
     let p = pixel(id);
@@ -194,12 +210,11 @@ pub fn tiny_prep(
     }
     let f = upsample(flow, s, p, 2.0) * 2.0;
     let m = upsample(mask, s, p, 2.0).x;
-    let wa = sample_px(a, s, p.as_vec2() + Vec2::new(f.x, f.y), size);
-    let wb = sample_px(b, s, p.as_vec2() + Vec2::new(f.z, f.w), size);
     unsafe {
-        x0.write(p, Vec4::new(wa.x, wa.y, wa.z, wb.x));
-        x1.write(p, Vec4::new(wb.y, wb.z, f.x, f.y));
-        x2.write(p, Vec4::new(f.z, f.w, m, 0.0));
+        x0.write(p, sample_px(a, s, p.as_vec2() + Vec2::new(f.x, f.y), size));
+        x1.write(p, sample_px(b, s, p.as_vec2() + Vec2::new(f.z, f.w), size));
+        x2.write(p, f);
+        x3.write(p, Vec4::new(m, timestamp(cb), 0.0, 0.0));
     }
 }
 
@@ -301,7 +316,7 @@ macro_rules! conv_res {
 /// A transposed 4×4 stride-2 convolution entry point, back to twice the
 /// input's resolution: `z` 0 computes the motion fields (group 0), `z` 1 the
 /// mask logit (group 1, `x`), each plus the estimate the block started from
-/// when given (`x1.zw`, `x2.xy`; `x2.z`).
+/// when given (its input's motion group and the `x` of its mask group).
 ///
 /// Output row `2y + py` only takes input rows whose kernel row has the parity
 /// of `py + 1`: rows `y` and `y - 1` with kernel rows 1 and 3 for `py = 0`,
@@ -311,15 +326,15 @@ macro_rules! conv_res {
 macro_rules! up4x4 {
     ($(#[$doc:meta])* $name:ident = $entry:literal, $weights:path, $bias:path,
      in = [$i0:ident : $bi0:tt $(, $i:ident : $bi:tt)*],
-     $(base = [$x1:ident : $bx1:tt, $x2:ident : $bx2:tt],)?
+     $(base = [$bflow:ident : $bbf:tt, $bmask:ident : $bbm:tt],)?
      out = [$flow:ident : $bf:tt, $mask:ident : $bm:tt]) => {
         $(#[$doc])*
         #[spirv(compute(threads(8, 8, 1), entry_point_name = $entry))]
         pub fn $name(
             #[spirv(descriptor_set = 0, binding = $bi0)] $i0: &Tex,
             $(#[spirv(descriptor_set = 0, binding = $bi)] $i: &Tex,)*
-            $(#[spirv(descriptor_set = 0, binding = $bx1)] $x1: &Tex,
-              #[spirv(descriptor_set = 0, binding = $bx2)] $x2: &Tex,)?
+            $(#[spirv(descriptor_set = 0, binding = $bbf)] $bflow: &Tex,
+              #[spirv(descriptor_set = 0, binding = $bbm)] $bmask: &Tex,)?
             #[spirv(descriptor_set = 0, binding = $bf)] $flow: &Uav,
             #[spirv(descriptor_set = 0, binding = $bm)] $mask: &Uav,
             #[spirv(global_invocation_id)] id: UVec3,
@@ -344,12 +359,12 @@ macro_rules! up4x4 {
                     let out = p * 2 + IVec2::new(px, py);
                     if inside(out, out_size) {
                         $(
-                            let base1: Vec4 = $x1.fetch(out);
-                            let base2: Vec4 = $x2.fetch(out);
+                            let base_flow: Vec4 = $bflow.fetch(out);
+                            let base_mask: Vec4 = $bmask.fetch(out);
                             acc += select(
                                 o == 0,
-                                Vec4::new(base1.z, base1.w, base2.x, base2.y),
-                                Vec4::new(base2.z, 0.0, 0.0, 0.0),
+                                base_flow,
+                                Vec4::new(base_mask.x, 0.0, 0.0, 0.0),
                             );
                         )?
                         if o == 0 {
@@ -365,10 +380,50 @@ macro_rules! up4x4 {
 }
 
 conv_down!(
-    /// Block 0, level 5 → 6: 6 channels to 24.
+    /// Encoder, level 2: from the frame's colour at level 1.
+    tiny_e2_down = "tiny_e2_down", w::E2_DOWN, w::E2_DOWN_BIAS,
+    in = [x0: 0], out = [0 => h0: 1]
+);
+conv_res!(
+    tiny_e2_res = "tiny_e2_res", w::E2_RES, w::E2_RES_BIAS,
+    in = [x0: 0], out = [0 => h0: 1]
+);
+
+conv_down!(
+    /// Encoder, level 3: from the level-2 features.
+    tiny_e3_down = "tiny_e3_down", w::E3_DOWN, w::E3_DOWN_BIAS,
+    in = [x0: 0], out = [0 => h0: 1]
+);
+conv_res!(
+    tiny_e3_res = "tiny_e3_res", w::E3_RES, w::E3_RES_BIAS,
+    in = [x0: 0], out = [0 => h0: 1]
+);
+
+conv_down!(
+    /// Encoder, level 4: from the level-3 features.
+    tiny_e4_down = "tiny_e4_down", w::E4_DOWN, w::E4_DOWN_BIAS,
+    in = [x0: 0], out = [0 => h0: 1]
+);
+conv_res!(
+    tiny_e4_res = "tiny_e4_res", w::E4_RES, w::E4_RES_BIAS,
+    in = [x0: 0], out = [0 => h0: 1]
+);
+
+conv_down!(
+    /// Encoder, level 5: from the level-4 features.
+    tiny_e5_down = "tiny_e5_down", w::E5_DOWN, w::E5_DOWN_BIAS,
+    in = [x0: 0], out = [0 => h0: 1]
+);
+conv_res!(
+    tiny_e5_res = "tiny_e5_res", w::E5_RES, w::E5_RES_BIAS,
+    in = [x0: 0], out = [0 => h0: 1]
+);
+
+conv_down!(
+    /// Block 0, level 5 → 6: 9 channels to 24.
     tiny_b0_down = "tiny_b0_down", w::B0_DOWN, w::B0_DOWN_BIAS,
-    in = [x0: 0, x1: 1],
-    out = [0 => h0: 2, 1 => h1: 3, 2 => h2: 4, 3 => h3: 5, 4 => h4: 6, 5 => h5: 7]
+    in = [x0: 0, x1: 1, x2: 2],
+    out = [0 => h0: 3, 1 => h1: 4, 2 => h2: 5, 3 => h3: 6, 4 => h4: 7, 5 => h5: 8]
 );
 conv_res!(
     tiny_b0_res0 = "tiny_b0_res0", w::B0_RES0, w::B0_RES0_BIAS,
@@ -383,14 +438,15 @@ conv_res!(
 up4x4!(
     /// Block 0, level 6 → 5: the first estimate.
     tiny_b0_up = "tiny_b0_up", w::B0_UP, w::B0_UP_BIAS,
-    in = [h0: 0, h1: 1, h2: 2, h3: 3, h4: 4, h5: 5], out = [flow: 6, mask: 7]
+    in = [h0: 0, h1: 1, h2: 2, h3: 3, h4: 4, h5: 5],
+    out = [flow: 6, mask: 7]
 );
 
 conv_down!(
-    /// Block 1, level 4 → 5: 11 channels to 24.
+    /// Block 1, level 4 → 5: 14 channels to 24.
     tiny_b1_down = "tiny_b1_down", w::B1_DOWN, w::B1_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2],
-    out = [0 => h0: 3, 1 => h1: 4, 2 => h2: 5, 3 => h3: 6, 4 => h4: 7, 5 => h5: 8]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3],
+    out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7, 4 => h4: 8, 5 => h5: 9]
 );
 conv_res!(
     tiny_b1_res0 = "tiny_b1_res0", w::B1_RES0, w::B1_RES0_BIAS,
@@ -405,46 +461,54 @@ conv_res!(
 up4x4!(
     /// Block 1, level 5 → 4.
     tiny_b1_up = "tiny_b1_up", w::B1_UP, w::B1_UP_BIAS,
-    in = [h0: 0, h1: 1, h2: 2, h3: 3, h4: 4, h5: 5], base = [x1: 6, x2: 7],
+    in = [h0: 0, h1: 1, h2: 2, h3: 3, h4: 4, h5: 5], base = [bflow: 6, bmask: 7],
     out = [flow: 8, mask: 9]
 );
 
 conv_down!(
-    /// Block 2, level 3 → 4: 11 channels to 16.
+    /// Block 2, level 3 → 4: 14 channels to 16.
     tiny_b2_down = "tiny_b2_down", w::B2_DOWN, w::B2_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2], out = [0 => h0: 3, 1 => h1: 4, 2 => h2: 5, 3 => h3: 6]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3],
+    out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
 );
 conv_res!(
     tiny_b2_res0 = "tiny_b2_res0", w::B2_RES0, w::B2_RES0_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3], out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3],
+    out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
 );
 conv_res!(
     tiny_b2_res1 = "tiny_b2_res1", w::B2_RES1, w::B2_RES1_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3], out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3],
+    out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
 );
 up4x4!(
     /// Block 2, level 4 → 3.
     tiny_b2_up = "tiny_b2_up", w::B2_UP, w::B2_UP_BIAS,
-    in = [h0: 0, h1: 1, h2: 2, h3: 3], base = [x1: 4, x2: 5], out = [flow: 6, mask: 7]
+    in = [h0: 0, h1: 1, h2: 2, h3: 3], base = [bflow: 4, bmask: 5],
+    out = [flow: 6, mask: 7]
 );
 
 conv_down!(
-    /// Block 3, level 2 → 3: 11 channels to 16.
+    /// Block 3, level 2 → 3: 14 channels to 16.
     tiny_b3_down = "tiny_b3_down", w::B3_DOWN, w::B3_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2], out = [0 => h0: 3, 1 => h1: 4, 2 => h2: 5, 3 => h3: 6]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3],
+    out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
 );
 conv_res!(
     tiny_b3_res0 = "tiny_b3_res0", w::B3_RES0, w::B3_RES0_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3], out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3],
+    out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
 );
 conv_res!(
     tiny_b3_res1 = "tiny_b3_res1", w::B3_RES1, w::B3_RES1_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3], out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3],
+    out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
 );
 up4x4!(
     /// Block 3, level 3 → 2: the final estimate.
     tiny_b3_up = "tiny_b3_up", w::B3_UP, w::B3_UP_BIAS,
-    in = [h0: 0, h1: 1, h2: 2, h3: 3], base = [x1: 4, x2: 5], out = [flow: 6, mask: 7]
+    in = [h0: 0, h1: 1, h2: 2, h3: 3], base = [bflow: 4, bmask: 5],
+    out = [flow: 6, mask: 7]
 );
 
 /// The generated frame: the level-2 estimate upsampled ×4 to the frame,

@@ -13,7 +13,7 @@ import torch
 
 REPO = Path(__file__).resolve().parent.parent
 # the shader layout is fixed: tiny.rs hard-codes these block shapes
-LEVELS, CHANS, NRES = (5, 4, 3, 2), (24, 24, 16, 16), 2
+LEVELS, CHANS, NRES, FEAT = (5, 4, 3, 2), (24, 24, 16, 16), 2, 4
 
 
 def groups(n):
@@ -68,7 +68,8 @@ def main():
     model = Path(sys.argv[1]).resolve()
     out = Path(sys.argv[2]) if len(sys.argv) > 2 else REPO / "shaders/fgi/src/tiny_weights.rs"
     cfg = json.loads((model.parent / "result.json").read_text())
-    assert (tuple(cfg["levels"]), tuple(cfg["chans"]), cfg["nres"]) == (LEVELS, CHANS, NRES), cfg
+    shape = (tuple(cfg["levels"]), tuple(cfg["chans"]), cfg["nres"], cfg.get("feat"))
+    assert shape == (LEVELS, CHANS, NRES, FEAT), cfg
     sd = {k: v.detach().cpu().numpy().astype(np.float32) for k, v in torch.load(model, map_location="cpu").items()}
     source = model.relative_to(REPO) if model.is_relative_to(REPO) else model.name
     parts = [
@@ -79,14 +80,21 @@ def main():
         "\n"
         "use crate::tiny::Taps;",
     ]
+    def residual(name, p):
+        # fold the residual's per-channel scale into its convolution
+        beta = sd[f"{p}.beta"].reshape(-1)
+        w = sd[f"{p}.conv.weight"] * beta[:, None, None, None]
+        return emit(name, w, sd[f"{p}.conv.bias"] * beta)
+
+    for i, level in enumerate(range(2, max(LEVELS) + 1)):
+        p = f"encoder.levels.{i}"
+        parts.append(emit(f"E{level}_DOWN", sd[f"{p}.0.weight"], sd[f"{p}.0.bias"]))
+        parts.append(residual(f"E{level}_RES", f"{p}.2"))
     for k in range(len(LEVELS)):
         p = f"blocks.{k}"
         parts.append(emit(f"B{k}_DOWN", sd[f"{p}.conv0.0.weight"], sd[f"{p}.conv0.0.bias"]))
         for r in range(NRES):
-            # fold the residual's per-channel scale into its convolution
-            beta = sd[f"{p}.res.{r}.beta"].reshape(-1)
-            w = sd[f"{p}.res.{r}.conv.weight"] * beta[:, None, None, None]
-            parts.append(emit(f"B{k}_RES{r}", w, sd[f"{p}.res.{r}.conv.bias"] * beta))
+            parts.append(residual(f"B{k}_RES{r}", f"{p}.res.{r}"))
         parts.append(emit(f"B{k}_UP", sd[f"{p}.last.weight"], sd[f"{p}.last.bias"], transposed=True))
     out.write_text("\n\n".join(parts) + "\n")
     print(out)

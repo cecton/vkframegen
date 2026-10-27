@@ -8,13 +8,27 @@ checkpoint.
 ## The model
 
 TinyIFNet (`student.py`) has RIFE's coarse-to-fine structure, shrunk to the
-layer's budget. Both frames are averaged down a pyramid to 1/32 of their size;
-four blocks then estimate, from 1/32 to 1/4 of the frame, two motion fields
-(where each pixel of the middle frame comes from in the previous frame, and in
-the next one) and a blend mask, each block refining the estimate of the one
-before. The middle frame is both frames warped by their motion field and
-blended by the mask. The only full-resolution work is the first pyramid level
-and that final warp and blend.
+layer's budget, with two additions taken from how the LSFG shaders are wired:
+
+- **A per-frame feature encoder.** Each frame is averaged to half size, then
+  turned into a pyramid of four learned feature channels at 1/4, 1/8, 1/16
+  and 1/32 of its size (a stride-2 and a residual convolution per level). The
+  engine encodes each real frame once, when it arrives, and keeps the last two
+  frames' features, so a frame is encoded once although two frame pairs use
+  it.
+- **A timestep input.** The network generates the frame at any time `t`
+  between the previous frame (`t = 0`) and the next one (`t = 1`), so it
+  serves every multiplier: x2 at 1/2, x3 at 1/3 and 2/3, x4 at 1/4, 1/2 and
+  3/4.
+
+Four blocks then estimate, from 1/32 to 1/4 of the frame, two motion fields
+(where each pixel of the generated frame comes from in the previous frame, and
+in the next one) and a blend mask, each block reading both frames' features
+warped by the estimate of the block before, that estimate, and `t`. The
+generated frame is both frames warped by their motion field and blended by the
+mask. The blocks depend on `t`, so they run once per generated frame; the only
+full-resolution work is the encoder's first average and that final warp and
+blend.
 
 `shaders/fgi/src/tiny.rs` runs the same network as compute shaders, and
 `tests/tiny_parity.rs` checks the engine against PyTorch.
@@ -23,34 +37,48 @@ and that final warp and blend.
 
 | | |
 |---|---|
-| Parameters | 43,612 |
-| Cost | 0.34 G multiply-adds per 1080p frame |
-| Engine time | ~377 µs per generated 1080p frame on an RX 6900 XT (LSFG: ~426 µs) |
-| Output | the middle frame of two real frames (x2 only) |
-| Training data | 353 frame triplets from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8) |
+| Parameters | 46,936 |
+| Cost at 1080p | 0.045 G multiply-adds per real frame (the encoder), 0.36 G per generated frame |
+| Engine time | x2: ~416 µs per real frame on an RX 6900 XT (LSFG: ~425 µs); x4: ~1.06 ms (LSFG: ~0.94 ms) |
+| Output | the frame at any time between two real frames (every multiplier) |
+| Training data | 345 windows of five consecutive frames from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8) |
 | Teacher | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training |
-| Training | 30 minutes on the RX 6900 XT, 111,283 steps (`models/result.json` has the log) |
+| Training | 60 minutes on the RX 6900 XT, 92,679 steps (`models/result.json` has the log) |
 
-Quality on 60 held-out triplets of the same recording (minutes 10 to 11.7),
-PSNR to the real middle frame, rows 48 to 1072 (the recording's performance
-overlay strip is left out):
+Each window gives six training cases (`common.CASES`): the frames 2 apart with
+the one between (x2 at 60 fps), 3 apart with the two between (x3 at 40 fps),
+and 4 apart with the three between (x4 at 30 fps). Training draws the x2 case
+40% of the time, as x2 is the default.
 
-| | PSNR |
-|---|---|
-| blend of the two frames | 26.94 dB |
-| `tiny` | 28.59 dB |
-| RIFE 4.6 (256 times the multiply-adds, ~16 ms per frame in ncnn's Vulkan path) | 30.54 dB |
+Quality on 57 held-out windows of the same recording (minutes 10 to 11.7),
+PSNR to the real frame, rows 48 to 1072 (the recording's performance overlay
+strip is left out):
+
+| case | blend of the two frames | `tiny` | RIFE 4.6 |
+|---|---|---|---|
+| x2, t = 1/2 | 26.67 dB | 28.76 dB | 30.64 dB |
+| x3, t = 1/3 | 25.78 dB | 27.19 dB | 28.94 dB |
+| x3, t = 2/3 | 25.95 dB | 27.63 dB | 29.16 dB |
+| x4, t = 1/4 | 25.45 dB | 26.55 dB | 27.82 dB |
+| x4, t = 1/2 | 24.84 dB | 26.27 dB | 27.61 dB |
+| x4, t = 3/4 | 25.88 dB | 27.02 dB | 28.34 dB |
+
+The blend is `(1 - t)` of the previous frame plus `t` of the next. RIFE 4.6 does about 240 times the multiply-adds of a generated frame (87.6 G
+against 0.36 G at 1080p) and takes ~16 ms per frame in ncnn's Vulkan path.
+The previous `tiny`, without encoder or timestep (x2 only, 30 minutes of
+training on triplets), scored 28.73 dB at x2 and 26.24 dB at x4's t = 1/2 on
+these windows: the encoder brings no measurable quality at x2 on this data;
+the timestep brings the other multipliers.
 
 Known limits:
 
-- One game, one recording. The test triplets are later moments of that same
+- One game, one recording. The test windows are later moments of that same
   recording, so the scores say nothing about other games yet.
 - Still improving when training stopped: a longer run would likely score
   higher.
 - Trained at sizes that are multiples of 64. At other sizes (1080p) the engine
   rounds the pyramid up and pads with zeros at the bottom edge, where PyTorch
   pads by repeating the last row. The parity test only covers a 384×256 crop.
-  In-game 1080p use looked right.
 
 ## Setup
 
@@ -73,7 +101,7 @@ needs `ffmpeg` and `ffprobe` on the `PATH`.
 
 The dataset, teacher, training and fixture scripts take their working
 directory from `--root DIR` or `VKFG_TRAIN_ROOT`. Data, teacher and runs live
-there, not in the repository: the shipped model's data takes about 9 GB.
+there, not in the repository: the shipped model's data takes about 22 GB.
 
 ## Teacher
 
@@ -89,13 +117,14 @@ unzip RIFE_v4.6.zip       # IFNet_HDv3.py and flownet.pkl, which common.teacher 
 
 ## Recording
 
-A gameplay recording at 1080p and 120 fps: the real frame between two others
-is what the model learns to produce, so a 120 fps recording gives 60→120
-training triplets. What matters:
+A gameplay recording at 1080p and 120 fps: the real frames between two others
+are what the model learns to produce, so a 120 fps recording gives training
+cases for 60, 40 and 30 fps games. What matters:
 
 - The game must actually render at 120 fps. A frame the game did not render in
-  time is a duplicate in the recording, and teaches the model that the middle
-  frame equals a neighbour. `dataset.py` skips triplets with a repeated frame,
+  time is a duplicate in the recording, and teaches the model that a frame
+  between two others equals a neighbour. `dataset.py` skips windows with a
+  repeated frame,
   but a steady 120 fps keeps more of them.
 - Near-lossless encoding: the model learns the encoder's artefacts too.
 - No performance overlay, which the layer never sees in a game. The shipped
@@ -112,8 +141,8 @@ repository.
 cd train
 export VKFG_TRAIN_ROOT=~/Recordings/vkfg
 python dataset.py RECORDING.mp4   # data/{train,test}.npy, ~5 min
-python teacher.py                 # data/train_teacher.npy, RIFE 4.6's targets
-python train.py NAME              # runs/NAME/{model.pt,result.json}, 30 min by default
+python teacher.py                 # data/train_teacher.npy, RIFE 4.6's targets per case
+python train.py NAME              # runs/NAME/{model.pt,result.json}, 60 min by default
 cp "$VKFG_TRAIN_ROOT/runs/NAME/model.pt" models/tiny.pt
 cp "$VKFG_TRAIN_ROOT/runs/NAME/result.json" models/result.json
 python export.py models/tiny.pt   # shaders/fgi/src/tiny_weights.rs
@@ -122,17 +151,16 @@ cd .. && cargo xtask shaders && cargo test --release --lib \
     && VKFRAMEGEN_REQUIRE_GPU=1 cargo test --release --test tiny_parity
 ```
 
-- `dataset.py` takes training triplets from 30 to 590 s and test triplets
-  from 600 to 700 s by default (`--train`, `--test`). A triplet is kept only
-  when both of its steps move, and the next one is taken at least 1.5 s later.
-  From the shipped model's recording it rebuilds that model's dataset exactly,
-  frame for frame.
+- `dataset.py` takes training windows from 30 to 590 s and test windows
+  from 600 to 700 s by default (`--train`, `--test`). A window is kept only
+  when all four of its steps move, and the next one is taken at least 1.5 s
+  later.
 - `train.py` trains for `--seconds` of wall-clock time, so a faster GPU makes
-  more steps in the same budget. `--levels`, `--chans` and `--nres` change
+  more steps in the same budget. `--levels`, `--chans`, `--nres` and `--feat` change
   the network's shape, but the shaders are written for the default one, and
   `export.py` refuses any other.
-- Rerun `export.py` and `fixture.py` together: the fixture's expected frame
-  is the PyTorch model's output.
+- Rerun `export.py` and `fixture.py` together: the fixture's expected frames
+  are the PyTorch model's output.
 
 Training uses the whole GPU for its duration: do not run a game or a GPU test
 alongside it.

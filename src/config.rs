@@ -78,13 +78,6 @@ impl Config {
                 }
             }
         }
-        if model == Model::Tiny && multiplier > 2 {
-            enabled = false;
-            crate::log_error!(
-                "VKFRAMEGEN_MULTIPLIER={multiplier} rejected with VKFRAMEGEN_MODEL=tiny: \
-                 tiny generates the middle frame only (need 1 or 2)"
-            );
-        }
         Config {
             enabled,
             flow_scale,
@@ -171,12 +164,9 @@ mod tests {
     }
 
     #[test]
-    fn tiny_generates_the_middle_frame_only() {
-        for raw in ["1", "2"] {
+    fn tiny_takes_every_multiplier() {
+        for raw in ["1", "2", "3", "4"] {
             assert!(Config::parse(None, None, None, Some("tiny"), Some(raw)).enabled);
-        }
-        for raw in ["3", "4"] {
-            assert!(!Config::parse(None, None, None, Some("tiny"), Some(raw)).enabled);
         }
     }
 }

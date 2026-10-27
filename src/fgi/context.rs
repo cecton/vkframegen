@@ -257,11 +257,12 @@ impl Context {
     }
 
     /// Port of the v3.1p `Context::present` verbatim: (3) wait previous-slot
-    /// fences -> (1) cmdBuffer1 (`Lsfg`: mipmaps/alpha/beta, `Tiny`: pyramids
-    /// and blocks; in-semaphore wait, internal-semaphore signals) -> (2)
-    /// per-pass cmdBuffers2 (`Lsfg`: gamma/delta/generate, `Tiny`: blend;
-    /// internal-sem wait, out-sem + completion-fence signals). In-sem below
-    /// the `-1` sentinel clears the wait/signal lists exactly like the C++.
+    /// fences -> (1) cmdBuffer1 (`Lsfg`: mipmaps/alpha/beta, `Tiny`: the new
+    /// frame's features; in-semaphore wait, internal-semaphore signals) -> (2)
+    /// per-pass cmdBuffers2 (`Lsfg`: gamma/delta/generate, `Tiny`: blocks and
+    /// blend; internal-sem wait, out-sem + completion-fence signals). In-sem
+    /// below the `-1` sentinel clears the wait/signal lists exactly like the
+    /// C++.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn present(
         &mut self,

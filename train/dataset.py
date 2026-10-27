@@ -1,14 +1,16 @@
-"""Cut training and test frame triplets (k, k+1, k+2) out of a 1080p 120 fps
-gameplay recording: {root}/data/{train,test}.npy, N x 3 x 1080 x 1920 x 3
-uint8, plus index.npy (start frame of each triplet: train, -1, test).
+"""Cut training and test windows of five frames (k to k+4) out of a 1080p
+120 fps gameplay recording: {root}/data/{train,test}.npy, N x 5 x 1080 x 1920
+x 3 uint8, plus index.npy (start frame of each window: train, -1, test).
+Training and scoring draw frame pairs and the frames between them from each
+window (`common.CASES`).
 
 First pass: every frame's mean |difference| to the frame before, on a
-320x180 gray preview (cached in data/, per recording). A triplet is kept
-only if both of its steps move (> 0.5 on the 0-255 scale), which drops the
-frames a hitch repeated, menus and still screens; after one is kept, the next
-is taken at least 1.5 s later, so the triplets show different moments.
-Training triplets come from one time range, test triplets from a later one,
-so no test frame is near a training frame.
+320x180 gray preview (cached in data/, per recording). A window is kept
+only if all four of its steps move (> 0.5 on the 0-255 scale), which drops
+the frames a hitch repeated, menus and still screens; after one is kept, the
+next is taken at least 1.5 s later, so the windows show different moments.
+Training windows come from one time range, test windows from a later one, so
+no test frame is near a training frame.
 
 usage: dataset.py [--root DIR] RECORDING [--train START END] [--test START END]
 """
@@ -23,6 +25,7 @@ import numpy as np
 from common import root_arg
 
 W, H, FPS = 1920, 1080, 120
+SPAN = 5
 PW, PH = 320, 180
 MIN_DIFF = 0.5
 GAP = int(1.5 * FPS)
@@ -52,7 +55,7 @@ def preview_diffs(path):
 
 def check_size(path):
     """Stop unless `path`'s first video stream is W x H: the frames are read
-    at that size, so any other size would be cut into misaligned triplets."""
+    at that size, so any other size would be cut into misaligned windows."""
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
          "-of", "csv=p=0", path],
@@ -75,7 +78,7 @@ def preview_cache(data, recording):
 def pick(diffs, t0, t1):
     out, k = [], int(t0 * FPS)
     while k < int(t1 * FPS):
-        if diffs[k + 1] > MIN_DIFF and diffs[k + 2] > MIN_DIFF:
+        if all(diffs[k + o] > MIN_DIFF for o in range(1, SPAN)):
             out.append(k)
             k += GAP
         else:
@@ -102,18 +105,18 @@ def main():
     if not os.path.exists(cache):
         np.save(cache, preview_diffs(args.recording))
     diffs = np.load(cache)
-    if int(max(args.train[1], args.test[1]) * FPS) + 2 >= len(diffs):
+    if int(max(args.train[1], args.test[1]) * FPS) + SPAN - 1 >= len(diffs):
         raise SystemExit(f"{args.recording} has {len(diffs)} frames, too few for the time ranges")
     split = {"train": pick(diffs, *args.train), "test": pick(diffs, *args.test)}
-    print(len(split["train"]), "train triplets,", len(split["test"]), "test triplets")
+    print(len(split["train"]), "train windows,", len(split["test"]), "test windows")
     if not split["train"] or not split["test"]:
-        raise SystemExit("no moving triplets in one of the time ranges")
+        raise SystemExit("no moving windows in one of the time ranges")
 
-    want = {k + o: (name, j, o) for name, ks in split.items() for j, k in enumerate(ks) for o in range(3)}
-    if len(want) != 3 * (len(split["train"]) + len(split["test"])):
-        raise SystemExit("a train and a test triplet share frames")
+    want = {k + o: (name, j, o) for name, ks in split.items() for j, k in enumerate(ks) for o in range(SPAN)}
+    if len(want) != SPAN * (len(split["train"]) + len(split["test"])):
+        raise SystemExit("a train and a test window share frames")
     arrays = {
-        name: np.lib.format.open_memmap(f"{data}/{name}.npy", "w+", np.uint8, (len(ks), 3, H, W, 3))
+        name: np.lib.format.open_memmap(f"{data}/{name}.npy", "w+", np.uint8, (len(ks), SPAN, H, W, 3))
         for name, ks in split.items()
     }
     p = frames(args.recording)

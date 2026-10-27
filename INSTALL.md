@@ -133,9 +133,6 @@ to keep in mind:
 On a variable refresh rate (FreeSync) display the frames of one real frame
 are not spaced evenly; this gets worse as the multiplier grows.
 
-The `tiny` model only generates the middle frame: it accepts a multiplier of 1
-or 2, and with 3 or 4 the layer stays inert and logs why.
-
 ## Troubleshooting
 
 - **`install.sh` says there is no library.** Run steps 2 and 3

@@ -3,17 +3,20 @@
 //! (mipmaps → alpha → beta → gamma/delta → generate) selected by
 //! `Model::Tiny`.
 //!
-//! Per real frame it builds the pyramids of both frames and runs the four
-//! refinement blocks (`dispatch_frame`, the context's first command buffer);
-//! per generated frame it warps and blends into that frame's output
-//! (`dispatch_pass`, one command buffer per pass). The network was trained
-//! for the middle frame only, so it supports one generated frame per real
-//! frame (x2).
+//! Per real frame it encodes the new frame into a feature pyramid
+//! (`dispatch_frame`, the context's first command buffer), into one of two
+//! slots: the next frame's features are in slot `frame_count % 2`, the
+//! previous frame's, encoded one frame earlier, in the other (frame 0
+//! encodes both). Per generated frame it runs the four refinement blocks at
+//! that frame's timestamp and warps and blends into its output
+//! (`dispatch_pass`, one command buffer per pass), so it supports every
+//! multiplier.
 
 use std::os::fd::OwnedFd;
 
 use ash::vk;
 
+use crate::fgi::core::buffer::Buffer;
 use crate::fgi::core::commandbuffer::CommandBuffer;
 use crate::fgi::core::descriptorset::DescriptorSet;
 use crate::fgi::core::image::Image;
@@ -28,11 +31,13 @@ use crate::fgi::utils::BarrierBuilder;
 
 use vk::DescriptorType as D;
 
-/// Pyramid levels of the frames: 1 (half) to 5.
+/// Pyramid levels of the frames: 1 (half) to 5. Level 1 is the frame's
+/// colour, levels 2 to 5 its features (one group of four channels).
 const LEVELS: usize = 5;
-/// Each block's input level, coarse to fine, and its width in groups of
-/// four channels. Fixed by the shaders.
+/// Each block's input level, coarse to fine, its input width and its width
+/// in groups of four channels. Fixed by the shaders.
 const BLOCK_LEVEL: [usize; 4] = [5, 4, 3, 2];
+const BLOCK_INPUT_GROUPS: [usize; 4] = [3, 4, 4, 4];
 const BLOCK_GROUPS: [usize; 4] = [6, 6, 4, 4];
 
 /// Format of every intermediate image (pyramid, features, estimates).
@@ -40,18 +45,22 @@ const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 
 /// Descriptor-type table of each `tiny` shader, in binding order.
 pub(crate) fn tiny_shader_table(name: &str) -> Option<Vec<(usize, vk::DescriptorType)>> {
-    let input_groups = |k: usize| if k == 0 { 2 } else { 3 };
     Some(match name {
         "tiny_pool" => vec![
             (1, D::SAMPLER),
-            (2, D::SAMPLED_IMAGE),
-            (2, D::STORAGE_IMAGE),
+            (1, D::SAMPLED_IMAGE),
+            (1, D::STORAGE_IMAGE),
         ],
-        "tiny_prep0" => vec![(2, D::SAMPLED_IMAGE), (2, D::STORAGE_IMAGE)],
+        "tiny_prep0" => vec![
+            (1, D::UNIFORM_BUFFER),
+            (2, D::SAMPLED_IMAGE),
+            (3, D::STORAGE_IMAGE),
+        ],
         "tiny_prep" => vec![
+            (1, D::UNIFORM_BUFFER),
             (1, D::SAMPLER),
             (4, D::SAMPLED_IMAGE),
-            (3, D::STORAGE_IMAGE),
+            (4, D::STORAGE_IMAGE),
         ],
         "tiny_blend" => vec![
             (1, D::SAMPLER),
@@ -59,13 +68,19 @@ pub(crate) fn tiny_shader_table(name: &str) -> Option<Vec<(usize, vk::Descriptor
             (1, D::STORAGE_IMAGE),
         ],
         _ => {
+            if let Some(rest) = name.strip_prefix("tiny_e") {
+                let (l, stage) = rest.split_once('_')?;
+                let l: usize = l.parse().ok()?;
+                return ((2..=LEVELS).contains(&l) && matches!(stage, "down" | "res"))
+                    .then(|| vec![(1, D::SAMPLED_IMAGE), (1, D::STORAGE_IMAGE)]);
+            }
             let rest = name.strip_prefix("tiny_b")?;
             let (k, stage) = rest.split_once('_')?;
             let k: usize = k.parse().ok()?;
             let groups = *BLOCK_GROUPS.get(k)?;
             match stage {
                 "down" => vec![
-                    (input_groups(k), D::SAMPLED_IMAGE),
+                    (BLOCK_INPUT_GROUPS[k], D::SAMPLED_IMAGE),
                     (groups, D::STORAGE_IMAGE),
                 ],
                 "res0" | "res1" => vec![(groups, D::SAMPLED_IMAGE), (groups, D::STORAGE_IMAGE)],
@@ -163,12 +178,26 @@ impl Builder<'_, '_> {
         writes: &[&Image],
         threads: vk::Extent2D,
     ) -> Result<Step> {
-        self.dispatch(name, sampled, reads, writes, threads, 1)
+        self.dispatch(name, None, sampled, reads, writes, threads, 1)
     }
 
-    /// A convolution of a block: like `step`, with one `z` per output group,
-    /// each written to its own image (the transposed convolution's two
-    /// groups are the motion fields and the mask).
+    /// A block's input step: like `step`, with the pass's constant buffer
+    /// (its timestamp) bound first.
+    fn prep(
+        &self,
+        name: &str,
+        pass: &Buffer,
+        sampled: bool,
+        reads: &[&Image],
+        writes: &[&Image],
+        threads: vk::Extent2D,
+    ) -> Result<Step> {
+        self.dispatch(name, Some(pass), sampled, reads, writes, threads, 1)
+    }
+
+    /// A convolution (of the encoder or a block): like `step`, with one `z`
+    /// per output group, each written to its own image (a block's transposed
+    /// convolution's two groups are the motion fields and the mask).
     fn conv(
         &self,
         name: &str,
@@ -176,12 +205,22 @@ impl Builder<'_, '_> {
         writes: &[&Image],
         threads: vk::Extent2D,
     ) -> Result<Step> {
-        self.dispatch(name, false, reads, writes, threads, writes.len() as u32)
+        self.dispatch(
+            name,
+            None,
+            false,
+            reads,
+            writes,
+            threads,
+            writes.len() as u32,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dispatch(
         &self,
         name: &str,
+        pass: Option<&Buffer>,
         sampled: bool,
         reads: &[&Image],
         writes: &[&Image],
@@ -191,6 +230,9 @@ impl Builder<'_, '_> {
         let (module, pipeline) = self.module(name)?;
         let set = DescriptorSet::new(&self.vk.device, &self.vk.descriptor_pool, &module)?;
         let mut update = set.update(&self.vk.device);
+        if let Some(buffer) = pass {
+            update = update.add_buffer(D::UNIFORM_BUFFER, buffer);
+        }
         if sampled {
             update = update.add_sampler(D::SAMPLER, &self.sampler);
         }
@@ -212,16 +254,25 @@ impl Builder<'_, '_> {
     }
 }
 
+/// The steps of one generated frame: each block's input at that frame's
+/// timestamp, per block and frame parity, then the warp and blend into its
+/// output, per frame parity.
+#[derive(Clone)]
+struct Pass {
+    prep: Vec<[Step; 2]>,
+    blend: [Step; 2],
+}
+
 /// The `tiny` chain of one context.
 #[derive(Clone)]
 pub struct Tiny {
-    /// Pyramid level 1 of both frames, per frame parity (the next frame is
-    /// `in_img_0` on even frames, like the LSFG chain).
-    first_pool: [Step; 2],
-    /// Pyramid levels 2 to 5, then the four blocks.
-    network: Vec<Step>,
-    /// The final warp and blend, per generated frame and frame parity.
-    blend: Vec<[Step; 2]>,
+    /// The new frame's level 1 and features, per frame parity, into that
+    /// parity's feature slot (the next frame is `in_img_0` on even frames,
+    /// like the LSFG chain).
+    encode: [Vec<Step>; 2],
+    /// Each block's convolutions, shared by the generated frames.
+    blocks: Vec<Vec<Step>>,
+    passes: Vec<Pass>,
 }
 
 impl Tiny {
@@ -269,11 +320,12 @@ impl Tiny {
         in_img_1: &Image,
         out_imgs: Vec<Image>,
     ) -> Result<Self> {
-        if vk.generation_count != 1 || out_imgs.len() != 1 {
+        if out_imgs.len() != vk.generation_count as usize {
             return Err(VulkanError::new(
                 vk::Result::ERROR_INITIALIZATION_FAILED,
                 format!(
-                    "the tiny model generates the middle frame only, not {} frames",
+                    "{} output images for {} generated frames",
+                    out_imgs.len(),
                     vk.generation_count
                 ),
             ));
@@ -288,69 +340,93 @@ impl Tiny {
         let b = Builder { vk, sampler };
         let extents = level_extents(in_img_0.get_extent());
 
-        // pyramids of the previous (a) and next (b) frame, levels 1..=5
-        let pa: Vec<Image> = (1..=LEVELS)
+        // the encoder: level 1 of the new frame, then per level a stride-2
+        // convolution into `down` and a residual one into the slot's features
+        let colour = image(device, extents[1])?;
+        let down: Vec<Image> = (2..=LEVELS)
             .map(|l| image(device, extents[l]))
             .collect::<Result<_>>()?;
-        let pb: Vec<Image> = (1..=LEVELS)
-            .map(|l| image(device, extents[l]))
-            .collect::<Result<_>>()?;
-        let pool_for = |fc: u64| {
-            let next = input_for_frame(fc, in_img_0, in_img_1);
-            let prev = input_for_frame(fc + 1, in_img_0, in_img_1);
-            b.step(
-                "tiny_pool",
-                true,
-                &[prev, next],
-                &[&pa[0], &pb[0]],
-                extents[1],
-            )
-        };
-        let first_pool = [pool_for(0)?, pool_for(1)?];
-        let mut network = Vec::new();
-        for l in 2..=LEVELS {
-            network.push(b.step(
-                "tiny_pool",
-                true,
-                &[&pa[l - 2], &pb[l - 2]],
-                &[&pa[l - 1], &pb[l - 1]],
-                extents[l],
-            )?);
-        }
-
-        // the four blocks; `estimate` is the (flow, mask) of the block before
-        let mut estimate: Option<(Image, Image)> = None;
-        for (k, (&level, &groups)) in BLOCK_LEVEL.iter().zip(&BLOCK_GROUPS).enumerate() {
-            let at = extents[level];
-            let below = extents[level + 1];
-            let (a, bb) = (&pa[level - 1], &pb[level - 1]);
-            let x = images(device, at, if k == 0 { 2 } else { 3 })?;
-            let x_refs: Vec<&Image> = x.iter().collect();
-            match &estimate {
-                None => network.push(b.step("tiny_prep0", false, &[a, bb], &x_refs, at)?),
-                Some((flow, mask)) => {
-                    network.push(b.step("tiny_prep", true, &[a, bb, flow, mask], &x_refs, at)?)
-                }
+        let slot =
+            || -> Result<Vec<Image>> { (2..=LEVELS).map(|l| image(device, extents[l])).collect() };
+        let features = [slot()?, slot()?];
+        let feature = |slot: usize, level: usize| &features[slot][level - 2];
+        let encode_for = |slot: usize| -> Result<Vec<Step>> {
+            let frame = input_for_frame(slot as u64, in_img_0, in_img_1);
+            let mut steps = vec![b.step("tiny_pool", true, &[frame], &[&colour], extents[1])?];
+            for l in 2..=LEVELS {
+                let from = if l == 2 {
+                    &colour
+                } else {
+                    feature(slot, l - 1)
+                };
+                let tmp = &down[l - 2];
+                steps.push(b.conv(&format!("tiny_e{l}_down"), &[from], &[tmp], extents[l])?);
+                steps.push(b.conv(
+                    &format!("tiny_e{l}_res"),
+                    &[tmp],
+                    &[feature(slot, l)],
+                    extents[l],
+                )?);
             }
+            Ok(steps)
+        };
+        let encode = [encode_for(0)?, encode_for(1)?];
+
+        // the four blocks' images and convolutions; `estimate` is the
+        // (flow, mask) of the block before
+        let mut inputs = Vec::new();
+        let mut blocks = Vec::new();
+        let mut estimate: Option<(Image, Image)> = None;
+        let mut estimates = Vec::new();
+        for (k, &level) in BLOCK_LEVEL.iter().enumerate() {
+            let (at, below, groups) = (extents[level], extents[level + 1], BLOCK_GROUPS[k]);
+            let x = images(device, at, BLOCK_INPUT_GROUPS[k])?;
+            let x_refs: Vec<&Image> = x.iter().collect();
             let h = images(device, below, groups)?;
             let h2 = images(device, below, groups)?;
             let h_refs: Vec<&Image> = h.iter().collect();
             let h2_refs: Vec<&Image> = h2.iter().collect();
-            network.push(b.conv(&format!("tiny_b{k}_down"), &x_refs, &h_refs, below)?);
-            network.push(b.conv(&format!("tiny_b{k}_res0"), &h_refs, &h2_refs, below)?);
-            network.push(b.conv(&format!("tiny_b{k}_res1"), &h2_refs, &h_refs, below)?);
             let (flow, mask) = (image(device, at)?, image(device, at)?);
             let mut up_reads = h_refs.clone();
             if k > 0 {
-                up_reads.extend([&x[1], &x[2]]);
+                up_reads.extend([&x[2], &x[3]]);
             }
-            network.push(b.conv(&format!("tiny_b{k}_up"), &up_reads, &[&flow, &mask], below)?);
-            estimate = Some((flow, mask));
+            blocks.push(vec![
+                b.conv(&format!("tiny_b{k}_down"), &x_refs, &h_refs, below)?,
+                b.conv(&format!("tiny_b{k}_res0"), &h_refs, &h2_refs, below)?,
+                b.conv(&format!("tiny_b{k}_res1"), &h2_refs, &h_refs, below)?,
+                b.conv(&format!("tiny_b{k}_up"), &up_reads, &[&flow, &mask], below)?,
+            ]);
+            estimates.push(estimate.replace((flow, mask)));
+            inputs.push(x);
         }
         let (flow, mask) = estimate.expect("four blocks ran");
 
-        let mut blend = Vec::with_capacity(out_imgs.len());
-        for out in &out_imgs {
+        // per generated frame: the blocks' inputs at its timestamp, then the
+        // warp and blend into its output
+        let mut passes = Vec::with_capacity(out_imgs.len());
+        for (i, out) in out_imgs.iter().enumerate() {
+            let timestamp = (i + 1) as f32 / (vk.generation_count + 1) as f32;
+            let cb = vk.resources.get_buffer(device, timestamp, false, false)?;
+            let mut prep = Vec::with_capacity(BLOCK_LEVEL.len());
+            for (k, &level) in BLOCK_LEVEL.iter().enumerate() {
+                let x_refs: Vec<&Image> = inputs[k].iter().collect();
+                let prep_for = |fc: usize| {
+                    let (a, bb) = (feature((fc + 1) % 2, level), feature(fc % 2, level));
+                    match &estimates[k] {
+                        None => b.prep("tiny_prep0", &cb, false, &[a, bb], &x_refs, extents[level]),
+                        Some((f, m)) => b.prep(
+                            "tiny_prep",
+                            &cb,
+                            true,
+                            &[a, bb, f, m],
+                            &x_refs,
+                            extents[level],
+                        ),
+                    }
+                };
+                prep.push([prep_for(0)?, prep_for(1)?]);
+            }
             let blend_for = |fc: u64| {
                 let next = input_for_frame(fc, in_img_0, in_img_1);
                 let prev = input_for_frame(fc + 1, in_img_0, in_img_1);
@@ -362,39 +438,56 @@ impl Tiny {
                     extents[0],
                 )
             };
-            blend.push([blend_for(0)?, blend_for(1)?]);
+            passes.push(Pass {
+                prep,
+                blend: [blend_for(0)?, blend_for(1)?],
+            });
         }
 
         Ok(Self {
-            first_pool,
-            network,
-            blend,
+            encode,
+            blocks,
+            passes,
         })
     }
 
-    /// The pyramids and the four blocks, once per real frame.
+    /// The new frame's features, once per real frame (both frames' on frame
+    /// 0, when the previous frame has none yet).
     pub fn dispatch_frame(&self, buf: &CommandBuffer, frame_count: u64) -> Result<()> {
-        self.first_pool[(frame_count % 2) as usize].record(buf)?;
-        for step in &self.network {
+        let parity = (frame_count % 2) as usize;
+        if frame_count == 0 {
+            for step in &self.encode[1] {
+                step.record(buf)?;
+            }
+        }
+        for step in &self.encode[parity] {
             step.record(buf)?;
         }
         Ok(())
     }
 
-    /// The warp and blend into generated frame `pass_idx`.
+    /// The four blocks at generated frame `pass_idx`'s timestamp, then the
+    /// warp and blend into its output.
     pub fn dispatch_pass(
         &self,
         buf: &CommandBuffer,
         frame_count: u64,
         pass_idx: u64,
     ) -> Result<()> {
-        let Some(steps) = self.blend.get(pass_idx as usize) else {
+        let Some(pass) = self.passes.get(pass_idx as usize) else {
             return Err(VulkanError::new(
                 vk::Result::ERROR_UNKNOWN,
                 format!("tiny pass index {pass_idx} out of range"),
             ));
         };
-        steps[(frame_count % 2) as usize].record(buf)
+        let parity = (frame_count % 2) as usize;
+        for (prep, convs) in pass.prep.iter().zip(&self.blocks) {
+            prep[parity].record(buf)?;
+            for step in convs {
+                step.record(buf)?;
+            }
+        }
+        pass.blend[parity].record(buf)
     }
 }
 
@@ -420,6 +513,8 @@ mod tests {
             assert!(tiny_shader_table(&name).is_some(), "{name}");
         }
         assert!(tiny_shader_table("tiny_b4_down").is_none());
+        assert!(tiny_shader_table("tiny_e6_down").is_none());
+        assert!(tiny_shader_table("tiny_e2_up").is_none());
         assert!(tiny_shader_table("tiny_b0_side").is_none());
     }
 }
