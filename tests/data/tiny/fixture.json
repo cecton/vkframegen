@@ -1,0 +1,7 @@
+{
+ "width": 384,
+ "height": 256,
+ "source": "test triplet 59, rows 192-448, columns 1472-1856",
+ "psnr_torch": 21.865,
+ "psnr_blend": 14.145
+}

@@ -325,6 +325,7 @@ impl SwapState {
                 cfg.hdr,
                 engine_flow_scale(cfg.flow_scale),
                 u64::from(generation_count),
+                cfg.model,
             )
         }
         .map_err(|e| {

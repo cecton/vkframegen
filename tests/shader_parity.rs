@@ -1477,6 +1477,8 @@ parity_tests! {
 
 /// The case table must cover every shipped module, in both directions. When
 /// the fixtures are not extracted yet, only the shipped side can be checked.
+/// The `tiny_` modules have no reference blob: `tiny_parity` checks them
+/// against the PyTorch model instead.
 #[test]
 fn cases_match_the_shipped_modules() {
     let mut module_names: Vec<String> = std::fs::read_dir(SHIPPED)
@@ -1486,6 +1488,7 @@ fn cases_match_the_shipped_modules() {
             let path = e.path();
             (path.extension()? == "spv").then(|| path.file_stem()?.to_str().map(str::to_owned))?
         })
+        .filter(|name| !name.starts_with("tiny_"))
         .collect();
     module_names.sort();
     let mut listed: Vec<String> = CASES.iter().map(|c| c.name.to_owned()).collect();

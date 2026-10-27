@@ -35,7 +35,7 @@ fn present(id: i32) {
 /// (Re)initialize the process-global engine for one flow scale.
 fn init(flow_scale: f32) -> bool {
     fgi::finalize();
-    match unsafe { fgi::initialize(FIRST_DEVICE, false, 1.0 / flow_scale, 1) } {
+    match unsafe { fgi::initialize(FIRST_DEVICE, false, 1.0 / flow_scale, 1, fgi::Model::Lsfg) } {
         Ok(()) => true,
         Err(e) => {
             eprintln!("engine bench skipped: no usable Vulkan device ({e})");

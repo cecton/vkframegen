@@ -1,5 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::fgi::Model;
+
 /// Process-level framegen enable latch (`force_2x`). The engine path is only
 /// taken while this is `true`; the first FGI initialization failure flips it
 /// to `false` permanently for the process (AGENTS contract: no retry storm).
@@ -26,6 +28,7 @@ pub struct Config {
     pub enabled: bool,
     pub flow_scale: f32,
     pub hdr: bool,
+    pub model: Model,
 }
 
 impl Config {
@@ -33,6 +36,7 @@ impl Config {
         disable_raw: Option<&str>,
         flow_raw: Option<&str>,
         hdr_raw: Option<&str>,
+        model_raw: Option<&str>,
     ) -> Config {
         // loading the layer is the activation (explicit instance layer);
         // the disable variable is the escape hatch for a loaded layer
@@ -49,10 +53,20 @@ impl Config {
                 }
             }
         }
+        let model = match model_raw {
+            None | Some("lsfg") => Model::Lsfg,
+            Some("tiny") => Model::Tiny,
+            Some(raw) => {
+                enabled = false;
+                crate::log_error!("VKFRAMEGEN_MODEL={raw:?} rejected: need lsfg or tiny");
+                Model::Lsfg
+            }
+        };
         Config {
             enabled,
             flow_scale,
             hdr: hdr_raw == Some("1"),
+            model,
         }
     }
 
@@ -61,6 +75,7 @@ impl Config {
             std::env::var("VKFRAMEGEN_DISABLE").ok().as_deref(),
             std::env::var("VKFRAMEGEN_FLOW_SCALE").ok().as_deref(),
             std::env::var("VKFRAMEGEN_HDR").ok().as_deref(),
+            std::env::var("VKFRAMEGEN_MODEL").ok().as_deref(),
         )
     }
 }
@@ -71,15 +86,16 @@ mod tests {
 
     #[test]
     fn enabled_when_loaded() {
-        let c = Config::parse(None, None, None);
+        let c = Config::parse(None, None, None, None);
         assert!(c.enabled);
         assert_eq!(c.flow_scale, 1.0);
         assert!(!c.hdr);
+        assert_eq!(c.model, Model::Lsfg);
     }
 
     #[test]
     fn disable_is_the_escape_hatch() {
-        let c = Config::parse(Some("1"), None, None);
+        let c = Config::parse(Some("1"), None, None, None);
         assert!(!c.enabled);
     }
 
@@ -95,9 +111,21 @@ mod tests {
 
     #[test]
     fn bad_flow_scale_rejected() {
-        let c = Config::parse(None, Some("0.1"), None);
+        let c = Config::parse(None, Some("0.1"), None, None);
         assert!(!c.enabled);
-        let c = Config::parse(None, Some("2.0"), None);
+        let c = Config::parse(None, Some("2.0"), None, None);
         assert!(!c.enabled);
+    }
+
+    #[test]
+    fn model_selection() {
+        assert_eq!(
+            Config::parse(None, None, None, Some("lsfg")).model,
+            Model::Lsfg
+        );
+        let c = Config::parse(None, None, None, Some("tiny"));
+        assert!(c.enabled);
+        assert_eq!(c.model, Model::Tiny);
+        assert!(!Config::parse(None, None, None, Some("rife")).enabled);
     }
 }

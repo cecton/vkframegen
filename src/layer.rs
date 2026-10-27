@@ -16,9 +16,10 @@ pub fn read() -> &'static Config {
         let cfg = Config::from_env();
         if cfg.enabled {
             crate::log_info!(
-                "config: active (flow_scale={:?}, hdr={:?})",
+                "config: active (flow_scale={:?}, hdr={:?}, model={:?})",
                 cfg.flow_scale,
-                cfg.hdr
+                cfg.hdr,
+                cfg.model
             );
             // clear the MESA present-mode override so our FIFO enforcement
             // is not fought; once per process, like the reference ctor

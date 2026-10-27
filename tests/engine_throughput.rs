@@ -101,7 +101,7 @@ fn one_frame_stays_under_the_ceiling() {
 
     // invariant: this test binary is the only user of the process-global
     // engine, and nothing else may initialize it concurrently
-    if let Err(e) = unsafe { fgi::initialize(FIRST_DEVICE, false, 1.0, 1) } {
+    if let Err(e) = unsafe { fgi::initialize(FIRST_DEVICE, false, 1.0, 1, fgi::Model::Lsfg) } {
         require_gpu::skip(&format!(
             "engine throughput skipped: no usable Vulkan device ({e})"
         ));

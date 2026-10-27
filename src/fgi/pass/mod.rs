@@ -4,6 +4,7 @@ pub mod delta;
 pub mod gamma;
 pub mod generate;
 pub mod mipmaps;
+pub mod tiny;
 
 use ash::vk;
 
@@ -29,6 +30,7 @@ pub struct EngineCtx<'a> {
     pub generation_count: u64,
     pub flow_scale: f32,
     pub is_hdr: bool,
+    pub model: crate::fgi::context::Model,
     pub shaders: &'a ShaderPool,
     pub resources: &'a ResourcePool,
 }

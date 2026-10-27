@@ -32,11 +32,22 @@ use crate::fgi::pass::delta::Delta;
 use crate::fgi::pass::gamma::Gamma;
 use crate::fgi::pass::generate::Generate;
 use crate::fgi::pass::mipmaps::Mipmaps;
+use crate::fgi::pass::tiny::Tiny;
 use crate::fgi::pass::{EngineCtx, unknown};
 use crate::fgi::pool::resource::ResourcePool;
 use crate::fgi::pool::shader::ShaderPool;
 
 pub(crate) const NOT_INITIALIZED: &str = "framegen engine not initialized";
+
+/// Which network generates the frames.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Model {
+    /// The reference layer's shaders, translated from `Lossless.dll`.
+    #[default]
+    Lsfg,
+    /// The project's own network (`fgi::pass::tiny`, trained in `train/`).
+    Tiny,
+}
 
 /// Port of the C++ `contexts.at(frameIdx % 8)` slot arithmetic (pure).
 pub(crate) fn slot_of(frame_idx: u64) -> usize {
@@ -62,12 +73,8 @@ struct RenderData {
     should_wait: bool,
 }
 
-#[allow(dead_code)] // in_img_0/1: ownership mirrors the C++ struct (inImg_0 is "next" when fc % 2 == 0; the imported handles must survive for the pipeline's sampled reads)
-pub struct Context {
-    in_img_0: Image,
-    in_img_1: Image,
-    frame_idx: u64,
-    data: [RenderData; 8],
+/// The reference layer's shader chain, in the C++ member order.
+struct Lsfg {
     mipmaps: Mipmaps,
     alpha: [Alpha; 7],
     beta: Beta,
@@ -76,12 +83,95 @@ pub struct Context {
     generate: Generate,
 }
 
+/// The passes a context runs: once per real frame (`cmdBuffer1`), then once
+/// per generated frame (`cmdBuffers2`).
+enum Chain {
+    Lsfg(Box<Lsfg>),
+    Tiny(Box<Tiny>),
+}
+
+#[allow(dead_code)] // in_img_0/1: ownership mirrors the C++ struct (inImg_0 is "next" when fc % 2 == 0; the imported handles must survive for the pipeline's sampled reads)
+pub struct Context {
+    in_img_0: Image,
+    in_img_1: Image,
+    frame_idx: u64,
+    data: [RenderData; 8],
+    chain: Chain,
+}
+
+impl Lsfg {
+    /// The shader chains, in the exact C++ creation order.
+    fn new(
+        ctx: &EngineCtx<'_>,
+        in_img_0: &Image,
+        in_img_1: &Image,
+        out_n: Vec<OwnedFd>,
+        format: vk::Format,
+    ) -> Result<Self> {
+        let mipmaps = Mipmaps::new(ctx, in_img_0.clone(), in_img_1.clone())?;
+        let mut alpha_vec: Vec<Alpha> = Vec::with_capacity(7);
+        for i in 0..7 {
+            alpha_vec.push(Alpha::new(ctx, mipmaps.get_out_images()[i].clone())?);
+        }
+        let beta = Beta::new(ctx, alpha_vec[0].get_out_images().clone())?;
+        let mut gamma_vec: Vec<Gamma> = Vec::with_capacity(7);
+        let mut delta_vec: Vec<Delta> = Vec::with_capacity(3);
+        for i in 0..7usize {
+            gamma_vec.push(Gamma::new(
+                ctx,
+                alpha_vec[6 - i].get_out_images().clone(),
+                beta.get_out_images()[std::cmp::min(6 - i, 5)].clone(),
+                (i != 0).then(|| gamma_vec[i - 1].get_out_image().clone()),
+            )?);
+            if i < 4 {
+                continue;
+            }
+            delta_vec.push(Delta::new(
+                ctx,
+                alpha_vec[6 - i].get_out_images().clone(),
+                beta.get_out_images()[6 - i].clone(),
+                (i != 4).then(|| gamma_vec[i - 1].get_out_image().clone()),
+                (i != 4).then(|| delta_vec[i - 5].get_out_images().0.clone()),
+                (i != 4).then(|| delta_vec[i - 5].get_out_images().1.clone()),
+            )?);
+        }
+        let generate = Generate::new(
+            ctx,
+            in_img_0.clone(),
+            in_img_1.clone(),
+            gamma_vec[6].get_out_image().clone(),
+            delta_vec[2].get_out_images().0.clone(),
+            delta_vec[2].get_out_images().1.clone(),
+            out_n,
+            format,
+        )?;
+
+        Ok(Self {
+            mipmaps,
+            alpha: alpha_vec
+                .try_into()
+                .ok()
+                .ok_or_else(|| unknown("alpha array"))?,
+            beta,
+            gamma: gamma_vec
+                .try_into()
+                .ok()
+                .ok_or_else(|| unknown("gamma array"))?,
+            delta: delta_vec
+                .try_into()
+                .ok()
+                .ok_or_else(|| unknown("delta array"))?,
+            generate,
+        })
+    }
+}
+
 impl Context {
     /// Port of the v3.1p `Context` ctor verbatim:
     /// import inImg_0/inImg_1 (fd images, STORAGE|SAMPLED, COLOR aspect),
     /// size the 8 render-data slots for `generationCount`, then build the
-    /// mipmaps -> alpha -> beta -> gamma/delta -> generate shader chain in
-    /// the exact C++ creation order.
+    /// shader chain `ctx.model` selects: for `Lsfg` mipmaps -> alpha -> beta
+    /// -> gamma/delta -> generate in the exact C++ creation order.
     pub(crate) fn new(
         ctx: &EngineCtx<'_>,
         in0: Option<OwnedFd>,
@@ -146,44 +236,14 @@ impl Context {
             .ok()
             .ok_or_else(|| unknown("render data slots"))?;
 
-        // create shader chains (exact C++ order)
-        let mipmaps = Mipmaps::new(ctx, in_img_0.clone(), in_img_1.clone())?;
-        let mut alpha_vec: Vec<Alpha> = Vec::with_capacity(7);
-        for i in 0..7 {
-            alpha_vec.push(Alpha::new(ctx, mipmaps.get_out_images()[i].clone())?);
-        }
-        let beta = Beta::new(ctx, alpha_vec[0].get_out_images().clone())?;
-        let mut gamma_vec: Vec<Gamma> = Vec::with_capacity(7);
-        let mut delta_vec: Vec<Delta> = Vec::with_capacity(3);
-        for i in 0..7usize {
-            gamma_vec.push(Gamma::new(
-                ctx,
-                alpha_vec[6 - i].get_out_images().clone(),
-                beta.get_out_images()[std::cmp::min(6 - i, 5)].clone(),
-                (i != 0).then(|| gamma_vec[i - 1].get_out_image().clone()),
-            )?);
-            if i < 4 {
-                continue;
-            }
-            delta_vec.push(Delta::new(
-                ctx,
-                alpha_vec[6 - i].get_out_images().clone(),
-                beta.get_out_images()[6 - i].clone(),
-                (i != 4).then(|| gamma_vec[i - 1].get_out_image().clone()),
-                (i != 4).then(|| delta_vec[i - 5].get_out_images().0.clone()),
-                (i != 4).then(|| delta_vec[i - 5].get_out_images().1.clone()),
-            )?);
-        }
-        let generate = Generate::new(
-            ctx,
-            in_img_0.clone(),
-            in_img_1.clone(),
-            gamma_vec[6].get_out_image().clone(),
-            delta_vec[2].get_out_images().0.clone(),
-            delta_vec[2].get_out_images().1.clone(),
-            out_n,
-            format,
-        )?;
+        let chain = match ctx.model {
+            Model::Lsfg => Chain::Lsfg(Box::new(Lsfg::new(
+                ctx, &in_img_0, &in_img_1, out_n, format,
+            )?)),
+            Model::Tiny => Chain::Tiny(Box::new(Tiny::new(
+                ctx, &in_img_0, &in_img_1, out_n, format,
+            )?)),
+        };
 
         crate::log_debug!("fgi: context ctor complete (shader chain wired)");
 
@@ -192,29 +252,16 @@ impl Context {
             in_img_1,
             frame_idx: 0,
             data,
-            mipmaps,
-            alpha: alpha_vec
-                .try_into()
-                .ok()
-                .ok_or_else(|| unknown("alpha array"))?,
-            beta,
-            gamma: gamma_vec
-                .try_into()
-                .ok()
-                .ok_or_else(|| unknown("gamma array"))?,
-            delta: delta_vec
-                .try_into()
-                .ok()
-                .ok_or_else(|| unknown("delta array"))?,
-            generate,
+            chain,
         })
     }
 
     /// Port of the v3.1p `Context::present` verbatim: (3) wait previous-slot
-    /// fences -> (1) cmdBuffer1 (mipmaps/alpha/beta, in-semaphore wait,
-    /// internal-semaphore signals) -> (2) per-pass cmdBuffers2 (internal-sem
-    /// wait, out-sem + completion-fence signals). In-sem below the `-1`
-    /// sentinel clears the wait/signal lists exactly like the C++.
+    /// fences -> (1) cmdBuffer1 (`Lsfg`: mipmaps/alpha/beta, `Tiny`: pyramids
+    /// and blocks; in-semaphore wait, internal-semaphore signals) -> (2)
+    /// per-pass cmdBuffers2 (`Lsfg`: gamma/delta/generate, `Tiny`: blend;
+    /// internal-sem wait, out-sem + completion-fence signals). In-sem below
+    /// the `-1` sentinel clears the wait/signal lists exactly like the C++.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn present(
         &mut self,
@@ -253,11 +300,16 @@ impl Context {
         let mut cmd1 = CommandBuffer::new(&ctx.device, &ctx.command_pool)?;
         cmd1.begin()?;
 
-        self.mipmaps.dispatch(&cmd1, frame_idx)?;
-        for i in 0..7 {
-            self.alpha[6 - i].dispatch(&cmd1, frame_idx)?;
+        match &self.chain {
+            Chain::Lsfg(lsfg) => {
+                lsfg.mipmaps.dispatch(&cmd1, frame_idx)?;
+                for i in 0..7 {
+                    lsfg.alpha[6 - i].dispatch(&cmd1, frame_idx)?;
+                }
+                lsfg.beta.dispatch(&cmd1, frame_idx)?;
+            }
+            Chain::Tiny(tiny) => tiny.dispatch_frame(&cmd1, frame_idx)?,
         }
-        self.beta.dispatch(&cmd1, frame_idx)?;
 
         cmd1.end()?;
         let waits: Vec<&Semaphore> = if has_in {
@@ -299,13 +351,18 @@ impl Context {
             let mut buf2 = CommandBuffer::new(&ctx.device, &ctx.command_pool)?;
             buf2.begin()?;
 
-            for i in 0..7 {
-                self.gamma[i].dispatch(&buf2, frame_idx, pass as u64)?;
-                if i >= 4 {
-                    self.delta[i - 4].dispatch(&buf2, frame_idx, pass as u64)?;
+            match &self.chain {
+                Chain::Lsfg(lsfg) => {
+                    for i in 0..7 {
+                        lsfg.gamma[i].dispatch(&buf2, frame_idx, pass as u64)?;
+                        if i >= 4 {
+                            lsfg.delta[i - 4].dispatch(&buf2, frame_idx, pass as u64)?;
+                        }
+                    }
+                    lsfg.generate.dispatch(&buf2, frame_idx, pass as u64)?;
                 }
+                Chain::Tiny(tiny) => tiny.dispatch_pass(&buf2, frame_idx, pass as u64)?,
             }
-            self.generate.dispatch(&buf2, frame_idx, pass as u64)?;
 
             buf2.end()?;
             let signals: Vec<&Semaphore> = if has_in {
@@ -348,6 +405,7 @@ struct EngineState {
     generation_count: u64,
     flow_scale: f32,
     is_hdr: bool,
+    model: Model,
     next_id: i32,
     // keeps libvulkan mapped for the engine lifetime: every dispatch pointer
     // above was resolved through this loader; dropping it dlcloses the
@@ -364,6 +422,7 @@ impl EngineState {
             generation_count: self.generation_count,
             flow_scale: self.flow_scale,
             is_hdr: self.is_hdr,
+            model: self.model,
             shaders: &self.shaders,
             resources: &self.resources,
         }
@@ -407,6 +466,7 @@ fn build_state(
     hdr: bool,
     flow_scale: f32,
     generation_count: u64,
+    model: Model,
 ) -> Result<EngineState> {
     // Serves the same role as the reference's volkInitialize: dlopen the
     // Vulkan loader and grab the instance proc addr used to create our
@@ -440,6 +500,7 @@ fn build_state(
         generation_count,
         flow_scale,
         is_hdr: hdr,
+        model,
         next_id: 1,
         _entry: entry,
     })
@@ -449,7 +510,8 @@ fn build_state(
 /// already initialized, exactly like the C++ `has_value()` mutex/static
 /// check. Creates a private Vulkan instance + the device selected by
 /// `(vendorID, deviceID)`-derived uuid, one command pool, one descriptor
-/// pool, and the shared shader/resource pools.
+/// pool, and the shared shader/resource pools. `model` picks the network
+/// every context of this engine runs.
 ///
 /// # Safety
 /// Safe to call from arbitrary single-threaded layer code, but must not run
@@ -461,9 +523,10 @@ pub unsafe fn initialize(
     hdr: bool,
     flow_scale: f32,
     generation_count: u64,
+    model: Model,
 ) -> Result<()> {
     crate::log_debug!(
-        "fgi: initialize(uuid={device_uuid:#x}, hdr={hdr}, flow_scale={flow_scale}, gen={generation_count})"
+        "fgi: initialize(uuid={device_uuid:#x}, hdr={hdr}, flow_scale={flow_scale}, gen={generation_count}, model={model:?})"
     );
     let mut engine = engine_lock()?;
     if engine.is_some() {
@@ -471,7 +534,7 @@ pub unsafe fn initialize(
         return Ok(());
     }
 
-    match build_state(device_uuid, hdr, flow_scale, generation_count) {
+    match build_state(device_uuid, hdr, flow_scale, generation_count, model) {
         Ok(state) => {
             *engine = Some(state);
             crate::log_info!("fgi: initialized");
@@ -600,6 +663,7 @@ pub fn present_context(id: i32, in_sem: &mut FdClaim, out_sem: &mut [FdClaim]) -
             generation_count,
             flow_scale,
             is_hdr,
+            model,
             shaders,
             resources,
             ..
@@ -611,6 +675,7 @@ pub fn present_context(id: i32, in_sem: &mut FdClaim, out_sem: &mut [FdClaim]) -
             generation_count: *generation_count,
             flow_scale: *flow_scale,
             is_hdr: *is_hdr,
+            model: *model,
             shaders,
             resources,
         }

@@ -6,6 +6,7 @@ pub fn entry(name: &str) -> Option<&'static std::ffi::CStr> {
     match name {
         "mipmaps" => Some(c"mipmaps"),
         "generate" => Some(c"generate"),
+        _ if name.starts_with("tiny_") => tiny(name).map(|(entry, _)| entry),
         _ => {
             let (kind, idx) = indexed(name)?;
             entry_table(kind).get(idx).copied()
@@ -56,6 +57,73 @@ pub const DELTA: [&[u8]; 10] = [
 ];
 pub const GENERATE: &[u8] = include_bytes!("../shaders/generate.spv");
 
+/// The `tiny` network's modules (`fgi::pass::tiny`), by entry point name.
+pub const TINY: [(&std::ffi::CStr, &[u8]); 20] = [
+    (c"tiny_pool", include_bytes!("../shaders/tiny_pool.spv")),
+    (c"tiny_prep0", include_bytes!("../shaders/tiny_prep0.spv")),
+    (c"tiny_prep", include_bytes!("../shaders/tiny_prep.spv")),
+    (
+        c"tiny_b0_down",
+        include_bytes!("../shaders/tiny_b0_down.spv"),
+    ),
+    (
+        c"tiny_b0_res0",
+        include_bytes!("../shaders/tiny_b0_res0.spv"),
+    ),
+    (
+        c"tiny_b0_res1",
+        include_bytes!("../shaders/tiny_b0_res1.spv"),
+    ),
+    (c"tiny_b0_up", include_bytes!("../shaders/tiny_b0_up.spv")),
+    (
+        c"tiny_b1_down",
+        include_bytes!("../shaders/tiny_b1_down.spv"),
+    ),
+    (
+        c"tiny_b1_res0",
+        include_bytes!("../shaders/tiny_b1_res0.spv"),
+    ),
+    (
+        c"tiny_b1_res1",
+        include_bytes!("../shaders/tiny_b1_res1.spv"),
+    ),
+    (c"tiny_b1_up", include_bytes!("../shaders/tiny_b1_up.spv")),
+    (
+        c"tiny_b2_down",
+        include_bytes!("../shaders/tiny_b2_down.spv"),
+    ),
+    (
+        c"tiny_b2_res0",
+        include_bytes!("../shaders/tiny_b2_res0.spv"),
+    ),
+    (
+        c"tiny_b2_res1",
+        include_bytes!("../shaders/tiny_b2_res1.spv"),
+    ),
+    (c"tiny_b2_up", include_bytes!("../shaders/tiny_b2_up.spv")),
+    (
+        c"tiny_b3_down",
+        include_bytes!("../shaders/tiny_b3_down.spv"),
+    ),
+    (
+        c"tiny_b3_res0",
+        include_bytes!("../shaders/tiny_b3_res0.spv"),
+    ),
+    (
+        c"tiny_b3_res1",
+        include_bytes!("../shaders/tiny_b3_res1.spv"),
+    ),
+    (c"tiny_b3_up", include_bytes!("../shaders/tiny_b3_up.spv")),
+    (c"tiny_blend", include_bytes!("../shaders/tiny_blend.spv")),
+];
+
+/// The `tiny` module named `name`.
+fn tiny(name: &str) -> Option<(&'static std::ffi::CStr, &'static [u8])> {
+    TINY.iter()
+        .copied()
+        .find(|(entry, _)| entry.to_bytes() == name.as_bytes())
+}
+
 /// Split a `<family><index>` name into its family and index.
 fn indexed(name: &str) -> Option<(&str, usize)> {
     let last = name.char_indices().next_back()?;
@@ -84,6 +152,7 @@ pub fn blob(name: &str) -> Option<&'static [u8]> {
     match name {
         "mipmaps" => Some(MIPMAPS),
         "generate" => Some(GENERATE),
+        _ if name.starts_with("tiny_") => tiny(name).map(|(_, blob)| blob),
         _ => {
             let (kind, idx) = indexed(name)?;
             let data: &[&[u8]] = if kind.eq_ignore_ascii_case("alpha") {
@@ -115,6 +184,7 @@ mod tests {
     fn blobs_have_magic() {
         let all = [MIPMAPS, GENERATE]
             .into_iter()
+            .chain(TINY.map(|(_, blob)| blob))
             .chain(ALPHA)
             .chain(BETA)
             .chain(GAMMA)
@@ -195,6 +265,10 @@ fn names() -> Vec<String> {
     for (family, count) in [("alpha", 4), ("beta", 5), ("gamma", 5), ("delta", 10)] {
         names.extend((0..count).map(|i| format!("{family}{i}")));
     }
+    names.extend(
+        TINY.iter()
+            .map(|(entry, _)| entry.to_string_lossy().into_owned()),
+    );
     names
 }
 
@@ -326,6 +400,11 @@ mod reflect {
         }
         for (i, b) in DELTA.iter().enumerate() {
             errs.extend(check(&format!("delta{i}"), b, delta::delta_shader_table(i)));
+        }
+        for (entry, b) in TINY {
+            let name = entry.to_string_lossy();
+            let table = crate::fgi::pass::tiny::tiny_shader_table(&name).expect("table");
+            errs.extend(check(&name, b, &table));
         }
         assert!(errs.is_empty(), "{}", errs.join("\n"));
     }
