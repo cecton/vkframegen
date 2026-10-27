@@ -1,22 +1,29 @@
 # VkFrameGen design spec
 
-Date: 2026-10-14
-Status: approved design, pending implementation plan
+Date: 2026-10-14 (last updated 2026-10-27)
+Status: implemented. This spec describes the layer as it is and is updated with
+every change to what it covers.
 
 ## Goal
 
-Pure-Rust Vulkan explicit instance layer that adds x2 frame generation (one generated
-frame per presented real frame) to any Vulkan app. Loaded only when requested
-(`VK_INSTANCE_LAYERS`); `VKFRAMEGEN_DISABLE=1` makes a loaded layer inert. No overlays, no scaling, no FPS caps, no other feature.
+Pure-Rust Vulkan explicit instance layer that adds frame generation to any
+Vulkan app: each real frame is followed by multiplier − 1 generated frames
+(x2 by default, x3 or x4 on request), or by none at multiplier 1. Present
+pacing holds the game to refresh / multiplier under FIFO. Loaded only when
+requested (`VK_INSTANCE_LAYERS`); `VKFRAMEGEN_DISABLE=1` makes a loaded layer
+inert. No overlays, no scaling, no user-set FPS cap, no other feature.
 
-Reference implementation: a local C++ layer checkout, trimmed to its performance-mode
-path (the 3.1p backend). The reference's frame-generation compute shaders are
-not redistributed: the layer embeds shaders generated from the user's own
-`Lossless.dll`, and the host DLL is never touched at runtime.
+Reference implementation: lsfg-vk, a C++ layer, trimmed to its
+performance-mode path (the 3.1p backend). Its frame-generation compute shaders
+(from Lossless Scaling's `Lossless.dll`) are not redistributed: the layer
+embeds shaders generated from the user's own `Lossless.dll` at build time, and
+the DLL is never touched at runtime. The project also ships its own network,
+`tiny`, trained in `train/`, as an opt-in alternative.
 
 ## Non-goals
 
-- No multiplier other than x2.
+- No multiplier above x4, and none at all for `tiny` above x2 (it generates
+  the middle frame only).
 - No PE parsing, no DXBC translation, no external DLL dependency at runtime.
   The reference blobs are rebuilt from the DLL by `cargo xtask extract`, a
   dev-only task in `xtask/`; the shipped layer contains none of it.
@@ -25,44 +32,70 @@ not redistributed: the layer embeds shaders generated from the user's own
 
 ## Naming
 
-Project name: VkFrameGen. Crate: `vkframegen`. Layer:
-`VK_LAYER_vkframegen_x2`. There must be no reference to the upstream product
-or its predecessor anywhere in the codebase, log strings, or docs. The
-internal frame-generation engine module is called `fgi`.
+Project name: VkFrameGen. Crate: `vkframegen`. Library:
+`libvkframegen_x2.so`. Layer: `VK_LAYER_vkframegen_x2`, distinct from the
+reference layer's so both can coexist; the `x2` predates the configurable
+multiplier and stays so existing `VK_INSTANCE_LAYERS` settings keep working.
+The internal frame-generation engine module is called `fgi`. The reference
+layer and `Lossless.dll` are named where the project depends on them (shader
+extraction, the `lsfg` model, protocol comments).
 
 ## Architecture
 
 Single cdylib `libvkframegen_x2.so` built with `cargo build --release`.
-Modules:
+Modules under `src/`:
 
-- `lib.rs` — crates layout, constructor.
+- `lib.rs` — module tree and the library constructor (`.init_array`), which
+  reads the configuration once at load time.
 - `layer.rs` — `layer_vkGetInstanceProcAddr` / `layer_vkGetDeviceProcAddr`
-  exports, hook table dispatch.
-- `hooks.rs` — intercepted instance/device/swapchain entry points.
-- `fgi.rs` — frame-generation engine (port of reference v3.1p backend),
-  the only place besides the FFI shims allowed to hold unsafe.
-- `config.rs` — env parsing.
+  exports, hook table dispatch, the process configuration (`layer::read`).
+- `hooks.rs` — intercepted instance/device/swapchain entry points, the
+  next-layer function tables, the per-swapchain registry and failure ladder.
+- `devctx.rs` — per-device context built at `vkCreateDevice`: graphics queue,
+  device identity for the engine, present pacing support, swapchain image
+  counts.
+- `swapctx.rs` — per-swapchain state: the present protocol (`SwapState`) and
+  present pacing (`PacedSwapchain`).
+- `mini.rs` — the few layer-side Vulkan objects the present protocol needs
+  (exported images and semaphores, command buffers, copies), on the app's
+  device through the next layer.
+- `fgi/` — frame-generation engine (port of the reference v3.1p backend):
+  `context.rs` (public surface and per-swapchain contexts), `core/` (Vulkan
+  object wrappers), `pass/` (one module per shader pass, `tiny.rs` for the
+  project's network), `pool/` (shader and resource pools), `shaders_blob.rs`
+  (the embedded modules), `instance.rs`, `device.rs`, `forward.rs` (resolved
+  entry points).
+- `config.rs` — env parsing and the process-level framegen latch.
 - `log.rs` — sinks + level filtering.
-- `shaders/` — generated (gitignored) rust-gpu `.spv` modules embedded with `include_bytes!`.
+- `shaders/` — generated (gitignored) rust-gpu `.spv` modules embedded with
+  `include_bytes!`.
 
 ### Shaders
 
-26 compute shaders (1 mipmaps + 4 alpha + 5 beta + 5 gamma + 10 delta +
-generate): `mipmaps`, `alpha0..alpha3`, `beta0..beta4`, `gamma0..gamma4`,
-`delta0..delta9`, `generate`. Their source is Rust in the rust-gpu crate
-`shaders/fgi`; `cargo xtask shaders` compiles it into one SPIR-V module per
-shader under `src/shaders/` (gitignored), embedded with `include_bytes!`; the
-user's `Lossless.dll` is the only input to the chain `extract` → `transpile` →
-`shaders`, which runs before the layer builds. Binding indices already match the
-layer's descriptor layout. The original SPIR-V blobs are extracted locally from
-the user's `Lossless.dll` by `cargo xtask extract` into gitignored
-`tests/fixtures/shaders/` as the reference `shader_parity` compares the
-shipped modules against (run `cargo xtask extract` first, or the test skips
-itself); nothing is translated at app runtime.
+Two models, selected by `VKFRAMEGEN_MODEL`, both compiled by rust-gpu from the
+crate `shaders/fgi` into one SPIR-V module per entry point under `src/shaders/`
+(gitignored), embedded with `include_bytes!`:
+
+- `lsfg` (default): 26 compute shaders (1 mipmaps + 4 alpha + 5 beta + 5 gamma
+  + 10 delta + generate): `mipmaps`, `alpha0..alpha3`, `beta0..beta4`,
+  `gamma0..gamma4`, `delta0..delta9`, `generate`. Their Rust source is
+  generated by `cargo xtask transpile` from the reference blobs, which
+  `cargo xtask extract` takes out of the user's `Lossless.dll` into gitignored
+  `tests/fixtures/shaders/`. The user's DLL is therefore the only input to the
+  chain `extract` → `transpile` → `shaders`, which runs before the layer
+  builds. Binding indices already match the layer's descriptor layout. The
+  blobs are also the reference `shader_parity` compares the shipped modules
+  against (run `cargo xtask extract` first, or the test skips itself).
+- `tiny`: the project's own network (TinyIFNet), hand-written in
+  `shaders/fgi/src/tiny.rs`, 20 entry points (`tiny_pool`, `tiny_prep0`,
+  `tiny_prep`, four blocks of `down`/`res0`/`res1`/`up`, `tiny_blend`), with
+  weights generated by `train/export.py` from the shipped checkpoint.
+
+Nothing is translated at app runtime.
 
 ### Layer stalk
 
-Mirrors reference layer semantics 1:1:
+Mirrors reference layer semantics:
 
 - `vkCreateInstance`: locate `VK_LAYER_LINK_INFO` in pNext, unhook chain,
   call next `vkCreateInstance`, store next GIPA. Add
@@ -70,39 +103,65 @@ Mirrors reference layer semantics 1:1:
   `VK_KHR_external_memory_capabilities`,
   `VK_KHR_external_semaphore_capabilities` to instance extensions.
 - `vkCreateDevice`: add `VK_KHR_external_memory`, `VK_KHR_external_memory_fd`,
-  `VK_KHR_external_semaphore`, `VK_KHR_external_semaphore_fd`; chain-create;
-  store `vkSetDeviceLoaderData`; resolve ~30 next-layer device fn pointers
-  once into a table; snapshot queue family (graphics queue from enabled
-  create infos), vendorID/deviceID (device identity for the engine).
-- Activation: the layer is an explicit instance layer, loaded only when requested
-  (`VK_INSTANCE_LAYERS`). While `VKFRAMEGEN_DISABLE=1` its two ProcAddr exports
-  still return the create/destroy hooks, which forward every call untouched, and
-  the swapchain and present hooks are not resolved (the chain's pointers are used).
-- `vkCreateSwapchainKHR`: bump `minImageCount` by +1 (clamped to surface
-  max, log when clamped), OR-in `TRANSFER_SRC | TRANSFER_DST` usage bits,
-  chain-create, then build per-swapchain FGI context. Context build failure
-  → loud log, swapchain runs passthrough forever (host call still succeeds).
-- `vkQueuePresentKHR`: the core loop, section below.
+  `VK_KHR_external_semaphore`, `VK_KHR_external_semaphore_fd`; when the app
+  enables `VK_KHR_swapchain`, does not use present ids itself and the device
+  supports them, also `VK_KHR_present_id` + `VK_KHR_present_wait` with their
+  features (retried without them if creation then fails with
+  `EXTENSION_NOT_PRESENT` or `FEATURE_NOT_PRESENT`); chain-create; store
+  `vkSetDeviceLoaderData`; resolve the next-layer device fn pointers once into
+  a table; snapshot the graphics queue (from the enabled create infos) and
+  vendorID/deviceID (device identity for the engine).
+- Activation: the layer is an explicit instance layer, loaded only when
+  requested (`VK_INSTANCE_LAYERS`). While `VKFRAMEGEN_DISABLE=1` its two
+  ProcAddr exports still return the create/destroy hooks, which forward every
+  call untouched, and the swapchain and present hooks are not resolved (the
+  chain's pointers are used).
+- `vkCreateSwapchainKHR`: force FIFO. With a multiplier N ≥ 2, raise
+  `minImageCount` by N − 1 plus the graphics family index (port of the
+  reference's queue offset), clamped to the surface maximum (logged when
+  clamped), OR-in `TRANSFER_SRC | TRANSFER_DST` usage bits, chain-create, then
+  build the per-swapchain context (`SwapState`). Context build failure → loud
+  log, swapchain runs passthrough forever (host call still succeeds). With
+  N = 1, chain-create with the app's image count and usage and register a
+  `PacedSwapchain` only: no engine.
+- `vkQueuePresentKHR`: rewrite every `VkSwapchainPresentModeInfoEXT` in the
+  app's pNext to FIFO, then the present protocol below (N ≥ 2) or the paced
+  present (N = 1). A present of several swapchains at once passes through
+  without frame generation.
 - No `vkAcquireNextImageKHR` hook (that call is used internally, passthrough
   to the app).
-- `vkDestroySwapchainKHR`: drop context, chain-destroy.
+- `vkDestroySwapchainKHR`: wait for the device to go idle, drop the context
+  (and its engine context), chain-destroy.
+- `vkDestroyDevice` / `vkDestroyInstance`: drop the layer's state for them,
+  chain-destroy.
+
+The engine creates its own instance and device; when the layer is requested
+through the environment it is loaded into them too, and a re-entrancy guard
+makes every hook pass through while the engine creates them.
 
 ### Frame-generation engine
 
 `fgi` owns its own `VkInstance` + `VkDevice` created against the same
 physical device the app selected (matched via vendorID/deviceID).
-Public surface mirrors the reference backend exactly:
-`initialize / createContext / presentContext / deleteContext / finalize`.
-Objects ported from the reference backend: Image, Semaphore, Fence,
-CommandBuffer(+pool), DescriptorPool, Pipeline, ShaderModule, ShaderPool
-(loads the generated shipped modules by name), ResourcePool.
+Public surface mirrors the reference backend:
+`initialize / createContext / presentContext / deleteContext / finalize`
+(`initialize` takes the generation count, N − 1, and the model; the engine is
+a process singleton). Objects ported from the reference backend: Image,
+Semaphore, Fence, CommandBuffer(+pool), DescriptorPool, Pipeline,
+ShaderModule, ShaderPool (loads the shipped modules by name), ResourcePool.
+
+Per real frame a context records one command buffer of per-frame passes
+(`lsfg`: mipmaps, alpha, beta; `tiny`: pyramids and the four blocks), then one
+command buffer per generated frame `i` (`lsfg`: gamma, delta, generate at
+timestamp `(i+1)/N`; `tiny`: blend, middle frame only), each signalling its
+own output semaphore. Eight render-data slots keep frames in flight.
 
 Input/output images are created as external-memory (opaque FD) images; the
 layer copies game frames into imported inputs and exported outputs into
-extra swapchain images. Semaphores cross the instance boundary as opaque FDs
+swapchain images. Semaphores cross the instance boundary as opaque FDs
 (import on engine side, export on layer side).
 
-### Present protocol (x2, do not reorder)
+### Present protocol (multiplier N ≥ 2, do not reorder)
 
 Eight-slot ring, one slot per in-flight frame, mirroring the reference
 context flow:
@@ -112,17 +171,39 @@ context flow:
    wait-semaphores plus the previous slot's secondary precopy semaphore;
    signals two semaphores: one to feed the engine, one to serialize
    consecutive real frames.
-2. Engine step: `presentContext(inFdSem, [outFdSem])`. Inside the engine,
-   expect exact semaphore/postsubmit order of the reference implementation.
-3. Acquire-then-postcopy: acquire one more swapchain image (wait on engine
-   output semaphore via imported semaphore), record copy of the generated
-   output image into the acquired swapchain image, submit waiting on
-   acquire + engine semaphores, signaling two postcopy semaphores.
-4. Present twice: first the generated image (wait postcopy semaphore), then
-   the real frame (wait second postcopy semaphore). pNext of the app's
-   present info goes on the first present only.
+2. Engine step: `presentContext(inFdSem, [outFdSem; N − 1])`. Inside the
+   engine, expect exact semaphore/postsubmit order of the reference
+   implementation.
+3. For each generated frame `i` in order: acquire one more swapchain image,
+   record copy of generated output `i` into it, submit waiting on acquire +
+   engine output semaphore `i`, signalling two postcopy semaphores; present it
+   waiting on its first postcopy semaphore and, from `i = 1`, on the second
+   postcopy semaphore of frame `i − 1`. pNext of the app's present info goes
+   on the first generated present only.
+4. Present the real frame, waiting on the second postcopy semaphore of the
+   last generated frame, with the pacing present id when pacing is on.
 
-Generation count for x2 therefore is 1 output image (`multiplier - 1`).
+### Present pacing
+
+The layer's frame limiter. When the device was created with present id and
+present wait, every real frame carries an increasing present id (generated
+frames carry none) and, after the real present, the layer waits with
+`vkWaitForPresentKHR` for the previous real frame to reach the screen before
+returning to the game. Under FIFO a real frame takes N refreshes, so the game
+is held to refresh / N before it reads input, rather than queueing finished
+frames. The wait is bounded (100 ms); pacing turns itself off for the
+swapchain on any wait error, or after 3 consecutive timeouts while no wait has
+succeeded on it yet; it never fails the present.
+
+At N = 1 (`PacedSwapchain::present`) the app's own present goes through the
+chain with a `VkPresentIdKHR` prepended to its pNext (id on the first
+swapchain, 0 on any other), then the same wait: vsync at the refresh rate
+without queued frames.
+
+Trade-offs: latency grows with N (interpolation holds one real frame back, and
+a real frame lasts N refreshes), a game that cannot sustain refresh / N
+judders, and on a variable-refresh display the frames of one real frame are
+not evenly spaced.
 
 ### Activation contract
 
@@ -133,15 +214,22 @@ Env vars (exact, final):
 | `VKFRAMEGEN_DISABLE` | `1` = force inert regardless of the layer being loaded (escape hatch) |
 | `VKFRAMEGEN_LOG` | log destination path (optional; stderr otherwise) |
 | `VKFRAMEGEN_LOG_LEVEL` | `trace/debug/info/warn/error` (default `info`) |
-| `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0 |
+| `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0 (`lsfg` only) |
 | `VKFRAMEGEN_HDR` | `1` = R8G8B8A8_UNORM path, default off (R16G16B16A16 SFLOAT) |
+| `VKFRAMEGEN_MODEL` | `lsfg` (default) or `tiny` (multiplier 1 or 2 only) |
+| `VKFRAMEGEN_MULTIPLIER` | integer 1–4, default 2: frames presented per real frame; 1 = present pacing only |
+
+An invalid `VKFRAMEGEN_FLOW_SCALE`, `VKFRAMEGEN_MODEL` or
+`VKFRAMEGEN_MULTIPLIER` (including `tiny` with multiplier 3 or 4) is logged
+and leaves the layer inert; an unknown log level falls back to `info`, and
+`VKFRAMEGEN_HDR` is off unless it is `1`.
 
 No path variable exists in the runtime contract; shader generation is a
 build-time step (`cargo xtask extract --dll`, `transpile`, `shaders`) that the
 user runs once against their `Lossless.dll` (see INSTALL.md).
 
-Inert mode guarantee: with `VKFRAMEGEN_DISABLE=1`, the constructor does nothing but
-remember that fact; every hooked fn forwards to the next layer without
+Inert mode guarantee: with `VKFRAMEGEN_DISABLE=1`, the constructor does nothing
+but remember that fact; every hooked fn forwards to the next layer without
 allocating. An unrequested layer is not loaded at all.
 
 ### Logging
@@ -149,46 +237,63 @@ allocating. An unrequested layer is not loaded at all.
 `log.rs` implements level-filtered sinks (file + stderr). Everything is
 logged: process entry, config parse, instance/device hook installation,
 fn-pointer resolution results, swapchain create/destroy, context build,
-present slot states, semaphore FD handoffs, error ladder firings.
-No logging from raw FFI shims other than entry/exit at trace level.
+present pacing state, present slot states, semaphore FD handoffs, error
+ladder firings. Repeated failures are rate-limited.
 
 ### Failure ladder
 
-- Process-level init failure (env parse, shader blob load): log once, set
-  process-wide inert flag, never retry inside the process.
-- Per-device failure (missing fn pointer, missing extension): mark device
-  unsupported, passthrough for that device.
-- Per-swapchain failure (context build): drop context, swapchain passthrough.
-- Per-present failure: log, present the real frame only (plain chained
-  present), attempt to continue next frame; if three consecutive presents
-  fail, disable framegen for that swapchain permanently.
-- No panic crosses the FFI boundary: every `extern "C"` entry wraps work in
-  `catch_unwind` and converts to a Vulkan error code + log.
+- Configuration: an invalid flow scale, model or multiplier is logged and
+  the layer stays inert for the process.
+- Engine initialization or context creation failure: log once, flip the
+  process-wide framegen latch (`force_2x`) off, never retry inside the
+  process; every swapchain then presents passthrough.
+- Per-device failure (no device context, missing fn pointer): passthrough
+  for that device.
+- Per-swapchain failure (context build): no context, swapchain passthrough
+  forever.
+- Per-present failure: log and return the error to the app (no fallback
+  present: the app's semaphores are already consumed by the precopy); after
+  three consecutive failures framegen is disabled for that swapchain
+  permanently and its engine context deleted.
+- Present pacing failure: pacing off for that swapchain, the present itself
+  succeeds.
+- No panic crosses the FFI boundary: every `extern "system"` entry wraps work
+  in `catch_unwind` and converts to a Vulkan error code + log.
 
 ## Install
 
 `install.sh` copies:
 
-- `target/release/libvkframegen_x2.so`
-- packaged manifest `VkLayer_vkframegen_x2.json` (absolute `library_path`)
+- `target/release/libvkframegen_x2.so` (or under `CARGO_TARGET_DIR`)
+- the manifest template `VkLayer_vkframegen_x2.json`, with `@LIBRARY_PATH@`
+  replaced by the installed library's absolute path
 
-into `~/.local/share/vulkan/explicit_layer.d/`.
+into `$XDG_DATA_HOME/vulkan/explicit_layer.d/` (`~/.local/share` when unset or
+empty). User guide: `INSTALL.md`.
 
 ## Testing / verification
 
-- CI gate: `cargo build && cargo clippy` clippy-clean.
-- Link/full-build smoke: layer builds as cdylib and exports the two ProcAddr
-  symbols.
+There is no CI; checks run locally (details in AGENTS.md):
+
+- `cargo fmt`, `cargo clippy --all-targets`, `cargo test`: unit tests,
+  including the present protocol driven against a stub device for 1 to 3
+  generated frames and the multiplier-1 paced present.
+- GPU integration tests, skipped without a device (`VKFRAMEGEN_REQUIRE_GPU=1`
+  turns the skips into failures): `shader_parity` (every shipped `lsfg` module
+  against its reference blob), `tiny_parity` (the `tiny` chain against
+  PyTorch), `engine_throughput` (frame-time ceiling).
+- `cargo bench`: engine, present path (paced and unpaced) and hook helpers.
 - Real-device verification is manual by the user: run a Vulkan app
   (e.g. vkcube) with `VK_INSTANCE_LAYERS=VK_LAYER_vkframegen_x2` and confirm
-  doubling, then with `VKFRAMEGEN_DISABLE=1` added, then without the request
-  (layer not loaded). Log file must show every
-  state transition.
+  the multiplied frame rate, then with `VKFRAMEGEN_DISABLE=1` added, then
+  without the request (layer not loaded). The log must show every state
+  transition.
 
 ## Conventions
 
-- Unsafe confined to `fgi.rs` internals + thin FFI shims; every unsafe block
-  has a comment naming its invariant.
+- Unsafe confined to the `fgi` internals and the FFI boundary helpers; every
+  unsafe block has a comment naming its invariant.
 - Present protocol comments must reference the reference implementation's
   order so future diffs stay possible.
-- AGENTS.md is updated whenever env contract, layer name, or layout changes.
+- AGENTS.md is updated whenever env contract, layer name, or layout changes;
+  this spec is updated with every change to what it describes.
