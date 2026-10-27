@@ -1,7 +1,7 @@
 //! `tiny`: the open frame-generation network (TinyIFNet), as compute shaders.
 //!
 //! The network has RIFE's coarse-to-fine structure, shrunk for the frame
-//! budget of the layer (about 1.3 times the LSFG blobs' time per 1080p frame
+//! budget of the layer (about 0.9 times the LSFG blobs' time per 1080p frame
 //! on the reference GPU); `train/` holds how it was trained, and
 //! `train/models/result.json` its log. Given the previous frame `a` and the
 //! next frame `b`, it estimates two motion fields: where each pixel of the
@@ -10,7 +10,12 @@
 //! both inputs warped by their motion field and blended by the mask.
 //!
 //! Every pass reads and writes images whose four channels hold four feature
-//! channels; a feature map of `4n` channels is `n` images, its *groups*.
+//! channels; a feature map of `4n` channels is `n` images, its *groups*. A
+//! convolution runs one thread per output group (the dispatch's `z`) and per
+//! output pixel, or per input pixel for the transposed convolution, which
+//! writes the 2×2 output pixels above it. The maps are small (level 6 of a
+//! 1080p frame is 30×17, width by height), and a thread computing every group
+//! would leave most of the GPU idle.
 //!
 //! 1. `tiny_pool` halves both frames five times: pyramid levels 1 to 5,
 //!    level `l` being `1/2^l` of the frame (2×2 averages, edges repeated).
@@ -100,19 +105,14 @@ fn upsample(t: &Tex, s: &Sampler, p: IVec2, scale: f32) -> Vec4 {
     sample_lod(t, s, coarse / size_of(t).as_vec2(), 0.0)
 }
 
-/// `acc[o] += w[o][i] · x[i]` over every group pair.
+/// `acc += Σ_i w[i] · x[i]`: what the input groups `x` add to one output
+/// group, `w[i]` holding the four columns of input group `i`.
 #[inline(always)]
-fn mac<const I: usize, const O: usize>(
-    acc: &mut [Vec4; O],
-    x: &[Vec4; I],
-    w: &[[[Vec4; 4]; I]; O],
-) {
-    for o in 0..O {
-        for i in 0..I {
-            let c = &w[o][i];
-            let v = x[i];
-            acc[o] += c[0] * v.x + c[1] * v.y + c[2] * v.z + c[3] * v.w;
-        }
+fn mac<const I: usize>(acc: &mut Vec4, x: &[Vec4; I], w: &[[Vec4; 4]; I]) {
+    for i in 0..I {
+        let c = &w[i];
+        let v = x[i];
+        *acc += c[0] * v.x + c[1] * v.y + c[2] * v.z + c[3] * v.w;
     }
 }
 
@@ -203,111 +203,111 @@ pub fn tiny_prep(
     }
 }
 
-/// Accumulate a 3×3 convolution of the input groups around output pixel `p`
-/// (`$stride` 2: half resolution) into `acc`.
-macro_rules! conv3x3_acc {
-    ($acc:ident, $p:ident, $stride:literal, $weights:path, $size:ident, [$($i:ident),+]) => {
-        for t in 0..9 {
-            let q = $p * $stride + IVec2::new(t as i32 % 3 - 1, t as i32 / 3 - 1);
-            mac(&mut $acc, &[$(fetch($i, q, $size)),+], &$weights[t]);
+/// Adds tap `$t`'s contribution to output group `$o` (the dispatch's `z`, a
+/// run-time value): one arm per group, each indexing the weight table's group
+/// with a constant, so the weights stay constants in the shader.
+macro_rules! mac_group {
+    ($acc:ident, $x:ident, $weights:path, $t:expr, $o:expr, [$($k:literal),+]) => {
+        match $o {
+            $($k => mac(&mut $acc, &$x, &$weights[$t][$k]),)+
+            _ => {}
         }
     };
 }
 
-/// Store the output groups of a convolution through the leaky ReLU.
-macro_rules! store_leaky {
-    ($acc:ident, $p:ident, [$($o:ident),+]) => {
-        let mut k = 0;
-        $(
-            unsafe { $o.write($p, leaky($acc[k])) };
-            k += 1;
-        )+
-        let _ = k;
+/// The value of the arm for group `o`, zero for none (indexing with `o`
+/// itself would make the array indexable memory).
+macro_rules! pick {
+    ($o:expr, [$($k:literal => $v:expr),+]) => {
+        match $o {
+            $($k => $v,)+
+            _ => Vec4::ZERO,
+        }
+    };
+}
+
+/// Write `v` to output group `o`'s image.
+macro_rules! store_group {
+    ($o:expr, $p:ident, $v:expr, [$($k:literal => $img:ident),+]) => {
+        match $o {
+            $($k => unsafe { $img.write($p, $v) },)+
+            _ => {}
+        }
     };
 }
 
 /// A stride-2 3×3 convolution entry point, `leaky(conv(x))` at half the
-/// input's resolution.
+/// input's resolution, for output group `z`.
 macro_rules! conv_down {
     ($(#[$doc:meta])* $name:ident = $entry:literal, $weights:path, $bias:path,
      in = [$i0:ident : $bi0:tt $(, $i:ident : $bi:tt)*],
-     out = [$o0:ident : $bo0:tt $(, $o:ident : $bo:tt)*]) => {
+     out = [$($k:literal => $o:ident : $bo:tt),+]) => {
         $(#[$doc])*
         #[spirv(compute(threads(8, 8, 1), entry_point_name = $entry))]
         pub fn $name(
             #[spirv(descriptor_set = 0, binding = $bi0)] $i0: &Tex,
             $(#[spirv(descriptor_set = 0, binding = $bi)] $i: &Tex,)*
-            #[spirv(descriptor_set = 0, binding = $bo0)] $o0: &Uav,
-            $(#[spirv(descriptor_set = 0, binding = $bo)] $o: &Uav,)*
+            $(#[spirv(descriptor_set = 0, binding = $bo)] $o: &Uav,)+
             #[spirv(global_invocation_id)] id: UVec3,
         ) {
-            let p = pixel(id);
-            if !inside(p, size_of_uav($o0)) {
+            let (p, o) = (pixel(id), id.z);
+            let size = size_of($i0);
+            if !inside(p, (size + 1) / 2) {
                 return;
             }
-            let size = size_of($i0);
-            let mut acc = $bias;
-            conv3x3_acc!(acc, p, 2, $weights, size, [$i0 $(, $i)*]);
-            store_leaky!(acc, p, [$o0 $(, $o)*]);
+            let mut acc = pick!(o, [$($k => $bias[$k]),+]);
+            for t in 0..9 {
+                let q = p * 2 + IVec2::new(t as i32 % 3 - 1, t as i32 / 3 - 1);
+                let x = [fetch($i0, q, size) $(, fetch($i, q, size))*];
+                mac_group!(acc, x, $weights, t, o, [$($k),+]);
+            }
+            store_group!(o, p, leaky(acc), [$($k => $o),+]);
         }
     };
 }
 
-/// A residual 3×3 convolution entry point, `leaky(conv(x) + x)`.
+/// A residual 3×3 convolution entry point, `leaky(conv(x) + x)`, for output
+/// group `z` (input group `k` and output group `k` are the same channels).
 macro_rules! conv_res {
     ($(#[$doc:meta])* $name:ident = $entry:literal, $weights:path, $bias:path,
      in = [$i0:ident : $bi0:tt $(, $i:ident : $bi:tt)*],
-     out = [$o0:ident : $bo0:tt $(, $o:ident : $bo:tt)*]) => {
+     out = [$($k:literal => $o:ident : $bo:tt),+]) => {
         $(#[$doc])*
         #[spirv(compute(threads(8, 8, 1), entry_point_name = $entry))]
         pub fn $name(
             #[spirv(descriptor_set = 0, binding = $bi0)] $i0: &Tex,
             $(#[spirv(descriptor_set = 0, binding = $bi)] $i: &Tex,)*
-            #[spirv(descriptor_set = 0, binding = $bo0)] $o0: &Uav,
-            $(#[spirv(descriptor_set = 0, binding = $bo)] $o: &Uav,)*
+            $(#[spirv(descriptor_set = 0, binding = $bo)] $o: &Uav,)+
             #[spirv(global_invocation_id)] id: UVec3,
         ) {
-            let p = pixel(id);
+            let (p, o) = (pixel(id), id.z);
             let size = size_of($i0);
             if !inside(p, size) {
                 return;
             }
-            let mut acc = $bias;
-            conv3x3_acc!(acc, p, 1, $weights, size, [$i0 $(, $i)*]);
-            let x = [fetch($i0, p, size) $(, fetch($i, p, size))*];
-            for k in 0..x.len() {
-                acc[k] += x[k];
+            let mut acc = pick!(o, [$($k => $bias[$k]),+]);
+            for t in 0..9 {
+                let q = p + IVec2::new(t as i32 % 3 - 1, t as i32 / 3 - 1);
+                let x = [fetch($i0, q, size) $(, fetch($i, q, size))*];
+                mac_group!(acc, x, $weights, t, o, [$($k),+]);
             }
-            store_leaky!(acc, p, [$o0 $(, $o)*]);
+            let x = [fetch($i0, p, size) $(, fetch($i, p, size))*];
+            acc += pick!(o, [$($k => x[$k]),+]);
+            store_group!(o, p, leaky(acc), [$($k => $o),+]);
         }
     };
 }
 
-/// Add the transposed convolution of the input groups for output texel
-/// `2p + (px, py)` into `acc`.
+/// A transposed 4×4 stride-2 convolution entry point, back to twice the
+/// input's resolution: `z` 0 computes the motion fields (group 0), `z` 1 the
+/// mask logit (group 1, `x`), each plus the estimate the block started from
+/// when given (`x1.zw`, `x2.xy`; `x2.z`).
 ///
 /// Output row `2y + py` only takes input rows whose kernel row has the parity
 /// of `py + 1`: rows `y` and `y - 1` with kernel rows 1 and 3 for `py = 0`,
 /// rows `y + 1` and `y` with kernel rows 0 and 2 for `py = 1`; likewise for
 /// columns. Each thread works on one input texel and writes the 2×2 output
 /// texels above it.
-macro_rules! up4x4_acc {
-    ($acc:ident, $p:ident, $px:ident, $py:ident, $weights:path, $size:ident, [$($i:ident),+]) => {
-        for j in 0..2 {
-            for i in 0..2 {
-                let kh = 2 * j + 1 - $py;
-                let kw = 2 * i + 1 - $px;
-                let q = $p + IVec2::new($px - i, $py - j);
-                mac(&mut $acc, &[$(fetch($i, q, $size)),+], &$weights[(kh * 4 + kw) as usize]);
-            }
-        }
-    };
-}
-
-/// A transposed 4×4 stride-2 convolution entry point, back to twice the
-/// input's resolution: the motion fields (group 0) and the mask logit
-/// (group 1, `x`), plus the estimate the block started from when given
-/// (`x1.zw`, `x2.xy` and `x2.z` of its input).
 macro_rules! up4x4 {
     ($(#[$doc:meta])* $name:ident = $entry:literal, $weights:path, $bias:path,
      in = [$i0:ident : $bi0:tt $(, $i:ident : $bi:tt)*],
@@ -324,29 +324,38 @@ macro_rules! up4x4 {
             #[spirv(descriptor_set = 0, binding = $bm)] $mask: &Uav,
             #[spirv(global_invocation_id)] id: UVec3,
         ) {
-            let p = pixel(id);
+            let (p, o) = (pixel(id), id.z);
             let size = size_of($i0);
-            if !inside(p, size) {
+            if !inside(p, size) || o > 1 {
                 return;
             }
             let out_size = size_of_uav($flow);
             for py in 0..2 {
                 for px in 0..2 {
-                    let mut acc = $bias;
-                    up4x4_acc!(acc, p, px, py, $weights, size, [$i0 $(, $i)*]);
-                    let o = p * 2 + IVec2::new(px, py);
-                    if inside(o, out_size) {
-                        #[allow(unused_mut)]
-                        let (mut f, mut m) = (acc[0], acc[1].x);
+                    let mut acc = select(o == 0, $bias[0], $bias[1]);
+                    for j in 0..2 {
+                        for i in 0..2 {
+                            let tap = ((2 * j + 1 - py) * 4 + 2 * i + 1 - px) as usize;
+                            let q = p + IVec2::new(px - i, py - j);
+                            let x = [fetch($i0, q, size) $(, fetch($i, q, size))*];
+                            mac_group!(acc, x, $weights, tap, o, [0, 1]);
+                        }
+                    }
+                    let out = p * 2 + IVec2::new(px, py);
+                    if inside(out, out_size) {
                         $(
-                            let base1: Vec4 = $x1.fetch(o);
-                            let base2: Vec4 = $x2.fetch(o);
-                            f += Vec4::new(base1.z, base1.w, base2.x, base2.y);
-                            m += base2.z;
+                            let base1: Vec4 = $x1.fetch(out);
+                            let base2: Vec4 = $x2.fetch(out);
+                            acc += select(
+                                o == 0,
+                                Vec4::new(base1.z, base1.w, base2.x, base2.y),
+                                Vec4::new(base2.z, 0.0, 0.0, 0.0),
+                            );
                         )?
-                        unsafe {
-                            $flow.write(o, f);
-                            $mask.write(o, Vec4::new(m, 0.0, 0.0, 0.0));
+                        if o == 0 {
+                            unsafe { $flow.write(out, acc) };
+                        } else {
+                            unsafe { $mask.write(out, Vec4::new(acc.x, 0.0, 0.0, 0.0)) };
                         }
                     }
                 }
@@ -358,17 +367,18 @@ macro_rules! up4x4 {
 conv_down!(
     /// Block 0, level 5 → 6: 6 channels to 24.
     tiny_b0_down = "tiny_b0_down", w::B0_DOWN, w::B0_DOWN_BIAS,
-    in = [x0: 0, x1: 1], out = [h0: 2, h1: 3, h2: 4, h3: 5, h4: 6, h5: 7]
+    in = [x0: 0, x1: 1],
+    out = [0 => h0: 2, 1 => h1: 3, 2 => h2: 4, 3 => h3: 5, 4 => h4: 6, 5 => h5: 7]
 );
 conv_res!(
     tiny_b0_res0 = "tiny_b0_res0", w::B0_RES0, w::B0_RES0_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5],
-    out = [h0: 6, h1: 7, h2: 8, h3: 9, h4: 10, h5: 11]
+    out = [0 => h0: 6, 1 => h1: 7, 2 => h2: 8, 3 => h3: 9, 4 => h4: 10, 5 => h5: 11]
 );
 conv_res!(
     tiny_b0_res1 = "tiny_b0_res1", w::B0_RES1, w::B0_RES1_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5],
-    out = [h0: 6, h1: 7, h2: 8, h3: 9, h4: 10, h5: 11]
+    out = [0 => h0: 6, 1 => h1: 7, 2 => h2: 8, 3 => h3: 9, 4 => h4: 10, 5 => h5: 11]
 );
 up4x4!(
     /// Block 0, level 6 → 5: the first estimate.
@@ -379,17 +389,18 @@ up4x4!(
 conv_down!(
     /// Block 1, level 4 → 5: 11 channels to 24.
     tiny_b1_down = "tiny_b1_down", w::B1_DOWN, w::B1_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2], out = [h0: 3, h1: 4, h2: 5, h3: 6, h4: 7, h5: 8]
+    in = [x0: 0, x1: 1, x2: 2],
+    out = [0 => h0: 3, 1 => h1: 4, 2 => h2: 5, 3 => h3: 6, 4 => h4: 7, 5 => h5: 8]
 );
 conv_res!(
     tiny_b1_res0 = "tiny_b1_res0", w::B1_RES0, w::B1_RES0_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5],
-    out = [h0: 6, h1: 7, h2: 8, h3: 9, h4: 10, h5: 11]
+    out = [0 => h0: 6, 1 => h1: 7, 2 => h2: 8, 3 => h3: 9, 4 => h4: 10, 5 => h5: 11]
 );
 conv_res!(
     tiny_b1_res1 = "tiny_b1_res1", w::B1_RES1, w::B1_RES1_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5],
-    out = [h0: 6, h1: 7, h2: 8, h3: 9, h4: 10, h5: 11]
+    out = [0 => h0: 6, 1 => h1: 7, 2 => h2: 8, 3 => h3: 9, 4 => h4: 10, 5 => h5: 11]
 );
 up4x4!(
     /// Block 1, level 5 → 4.
@@ -401,15 +412,15 @@ up4x4!(
 conv_down!(
     /// Block 2, level 3 → 4: 11 channels to 16.
     tiny_b2_down = "tiny_b2_down", w::B2_DOWN, w::B2_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2], out = [h0: 3, h1: 4, h2: 5, h3: 6]
+    in = [x0: 0, x1: 1, x2: 2], out = [0 => h0: 3, 1 => h1: 4, 2 => h2: 5, 3 => h3: 6]
 );
 conv_res!(
     tiny_b2_res0 = "tiny_b2_res0", w::B2_RES0, w::B2_RES0_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3], out = [h0: 4, h1: 5, h2: 6, h3: 7]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3], out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
 );
 conv_res!(
     tiny_b2_res1 = "tiny_b2_res1", w::B2_RES1, w::B2_RES1_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3], out = [h0: 4, h1: 5, h2: 6, h3: 7]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3], out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
 );
 up4x4!(
     /// Block 2, level 4 → 3.
@@ -420,15 +431,15 @@ up4x4!(
 conv_down!(
     /// Block 3, level 2 → 3: 11 channels to 16.
     tiny_b3_down = "tiny_b3_down", w::B3_DOWN, w::B3_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2], out = [h0: 3, h1: 4, h2: 5, h3: 6]
+    in = [x0: 0, x1: 1, x2: 2], out = [0 => h0: 3, 1 => h1: 4, 2 => h2: 5, 3 => h3: 6]
 );
 conv_res!(
     tiny_b3_res0 = "tiny_b3_res0", w::B3_RES0, w::B3_RES0_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3], out = [h0: 4, h1: 5, h2: 6, h3: 7]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3], out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
 );
 conv_res!(
     tiny_b3_res1 = "tiny_b3_res1", w::B3_RES1, w::B3_RES1_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3], out = [h0: 4, h1: 5, h2: 6, h3: 7]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3], out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
 );
 up4x4!(
     /// Block 3, level 3 → 2: the final estimate.

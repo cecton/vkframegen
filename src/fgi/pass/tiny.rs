@@ -106,7 +106,8 @@ fn images(device: &Device, extent: vk::Extent2D, count: usize) -> Result<Vec<Ima
 }
 
 /// One dispatch: its pipeline and set, the images it reads and writes (for
-/// the barriers), and its grid in threads.
+/// the barriers), and its grid in threads (`z`: one per output group of a
+/// convolution, 1 otherwise).
 #[derive(Clone)]
 struct Step {
     pipeline: Pipeline,
@@ -114,6 +115,7 @@ struct Step {
     reads: Vec<Image>,
     writes: Vec<Image>,
     threads: vk::Extent2D,
+    groups: u32,
 }
 
 impl Step {
@@ -127,7 +129,7 @@ impl Step {
         buf.dispatch(
             self.threads.width.div_ceil(8),
             self.threads.height.div_ceil(8),
-            1,
+            self.groups,
         )
     }
 }
@@ -161,6 +163,31 @@ impl Builder<'_, '_> {
         writes: &[&Image],
         threads: vk::Extent2D,
     ) -> Result<Step> {
+        self.dispatch(name, sampled, reads, writes, threads, 1)
+    }
+
+    /// A convolution of a block: like `step`, with one `z` per output group,
+    /// each written to its own image (the transposed convolution's two
+    /// groups are the motion fields and the mask).
+    fn conv(
+        &self,
+        name: &str,
+        reads: &[&Image],
+        writes: &[&Image],
+        threads: vk::Extent2D,
+    ) -> Result<Step> {
+        self.dispatch(name, false, reads, writes, threads, writes.len() as u32)
+    }
+
+    fn dispatch(
+        &self,
+        name: &str,
+        sampled: bool,
+        reads: &[&Image],
+        writes: &[&Image],
+        threads: vk::Extent2D,
+        groups: u32,
+    ) -> Result<Step> {
         let (module, pipeline) = self.module(name)?;
         let set = DescriptorSet::new(&self.vk.device, &self.vk.descriptor_pool, &module)?;
         let mut update = set.update(&self.vk.device);
@@ -180,6 +207,7 @@ impl Builder<'_, '_> {
             reads: reads.iter().map(|&i| i.clone()).collect(),
             writes: writes.iter().map(|&i| i.clone()).collect(),
             threads,
+            groups,
         })
     }
 }
@@ -308,21 +336,15 @@ impl Tiny {
             let h2 = images(device, below, groups)?;
             let h_refs: Vec<&Image> = h.iter().collect();
             let h2_refs: Vec<&Image> = h2.iter().collect();
-            network.push(b.step(&format!("tiny_b{k}_down"), false, &x_refs, &h_refs, below)?);
-            network.push(b.step(&format!("tiny_b{k}_res0"), false, &h_refs, &h2_refs, below)?);
-            network.push(b.step(&format!("tiny_b{k}_res1"), false, &h2_refs, &h_refs, below)?);
+            network.push(b.conv(&format!("tiny_b{k}_down"), &x_refs, &h_refs, below)?);
+            network.push(b.conv(&format!("tiny_b{k}_res0"), &h_refs, &h2_refs, below)?);
+            network.push(b.conv(&format!("tiny_b{k}_res1"), &h2_refs, &h_refs, below)?);
             let (flow, mask) = (image(device, at)?, image(device, at)?);
             let mut up_reads = h_refs.clone();
             if k > 0 {
                 up_reads.extend([&x[1], &x[2]]);
             }
-            network.push(b.step(
-                &format!("tiny_b{k}_up"),
-                false,
-                &up_reads,
-                &[&flow, &mask],
-                below,
-            )?);
+            network.push(b.conv(&format!("tiny_b{k}_up"), &up_reads, &[&flow, &mask], below)?);
             estimate = Some((flow, mask));
         }
         let (flow, mask) = estimate.expect("four blocks ran");
