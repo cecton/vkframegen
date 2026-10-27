@@ -14,6 +14,10 @@ import torch.nn.functional as F
 
 DEV = "cuda"
 
+# rows of a 1080p frame scored for PSNR: the recording has a performance
+# overlay strip at the top, which the layer never sees in a game
+ROWS = slice(48, 1072)
+
 
 def root_arg(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument(
