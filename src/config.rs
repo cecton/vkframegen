@@ -29,6 +29,9 @@ pub struct Config {
     pub flow_scale: f32,
     pub hdr: bool,
     pub model: Model,
+    /// Frames presented per real frame: 1 (present pacing only, no frame
+    /// generation) to 4, the real frame plus `multiplier - 1` generated ones.
+    pub multiplier: u32,
 }
 
 impl Config {
@@ -37,6 +40,7 @@ impl Config {
         flow_raw: Option<&str>,
         hdr_raw: Option<&str>,
         model_raw: Option<&str>,
+        multiplier_raw: Option<&str>,
     ) -> Config {
         // loading the layer is the activation (explicit instance layer);
         // the disable variable is the escape hatch for a loaded layer
@@ -62,11 +66,31 @@ impl Config {
                 Model::Lsfg
             }
         };
+        let mut multiplier = 2;
+        if let Some(raw) = multiplier_raw {
+            match raw.parse::<u32>() {
+                Ok(v) if (1..=4).contains(&v) => multiplier = v,
+                _ => {
+                    enabled = false;
+                    crate::log_error!(
+                        "VKFRAMEGEN_MULTIPLIER={raw:?} rejected: need integer in [1,4]"
+                    );
+                }
+            }
+        }
+        if model == Model::Tiny && multiplier > 2 {
+            enabled = false;
+            crate::log_error!(
+                "VKFRAMEGEN_MULTIPLIER={multiplier} rejected with VKFRAMEGEN_MODEL=tiny: \
+                 tiny generates the middle frame only (need 1 or 2)"
+            );
+        }
         Config {
             enabled,
             flow_scale,
             hdr: hdr_raw == Some("1"),
             model,
+            multiplier,
         }
     }
 
@@ -76,6 +100,7 @@ impl Config {
             std::env::var("VKFRAMEGEN_FLOW_SCALE").ok().as_deref(),
             std::env::var("VKFRAMEGEN_HDR").ok().as_deref(),
             std::env::var("VKFRAMEGEN_MODEL").ok().as_deref(),
+            std::env::var("VKFRAMEGEN_MULTIPLIER").ok().as_deref(),
         )
     }
 }
@@ -86,16 +111,17 @@ mod tests {
 
     #[test]
     fn enabled_when_loaded() {
-        let c = Config::parse(None, None, None, None);
+        let c = Config::parse(None, None, None, None, None);
         assert!(c.enabled);
         assert_eq!(c.flow_scale, 1.0);
         assert!(!c.hdr);
         assert_eq!(c.model, Model::Lsfg);
+        assert_eq!(c.multiplier, 2);
     }
 
     #[test]
     fn disable_is_the_escape_hatch() {
-        let c = Config::parse(Some("1"), None, None, None);
+        let c = Config::parse(Some("1"), None, None, None, None);
         assert!(!c.enabled);
     }
 
@@ -111,21 +137,46 @@ mod tests {
 
     #[test]
     fn bad_flow_scale_rejected() {
-        let c = Config::parse(None, Some("0.1"), None, None);
+        let c = Config::parse(None, Some("0.1"), None, None, None);
         assert!(!c.enabled);
-        let c = Config::parse(None, Some("2.0"), None, None);
+        let c = Config::parse(None, Some("2.0"), None, None, None);
         assert!(!c.enabled);
     }
 
     #[test]
     fn model_selection() {
         assert_eq!(
-            Config::parse(None, None, None, Some("lsfg")).model,
+            Config::parse(None, None, None, Some("lsfg"), None).model,
             Model::Lsfg
         );
-        let c = Config::parse(None, None, None, Some("tiny"));
+        let c = Config::parse(None, None, None, Some("tiny"), None);
         assert!(c.enabled);
         assert_eq!(c.model, Model::Tiny);
-        assert!(!Config::parse(None, None, None, Some("rife")).enabled);
+        assert!(!Config::parse(None, None, None, Some("rife"), None).enabled);
+    }
+
+    #[test]
+    fn multiplier_selection() {
+        for (raw, want) in [("1", 1), ("2", 2), ("3", 3), ("4", 4)] {
+            let c = Config::parse(None, None, None, None, Some(raw));
+            assert!(c.enabled, "{raw}");
+            assert_eq!(c.multiplier, want);
+        }
+        for raw in ["0", "5", "-1", "2.0", "x2", ""] {
+            assert!(
+                !Config::parse(None, None, None, None, Some(raw)).enabled,
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tiny_generates_the_middle_frame_only() {
+        for raw in ["1", "2"] {
+            assert!(Config::parse(None, None, None, Some("tiny"), Some(raw)).enabled);
+        }
+        for raw in ["3", "4"] {
+            assert!(!Config::parse(None, None, None, Some("tiny"), Some(raw)).enabled);
+        }
     }
 }

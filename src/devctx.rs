@@ -8,9 +8,16 @@ use crate::fgi::VulkanError;
 use crate::hooks::{DevCtx, NextDevice, device_map, insert_dev_ctx};
 use crate::{log_debug, log_info};
 
-pub const MULTIPLIER: u32 = 2;
-
-pub const X2_OUTS: usize = (MULTIPLIER - 1) as usize;
+/// Images a frame-generating swapchain is created with: the app's request,
+/// plus one per generated frame (each waits in the FIFO queue while present
+/// pacing holds the game back), plus the graphics family index (exact port
+/// of the reference `+ deviceInfo.queue.first` offset). Clamped to the
+/// surface maximum by the caller.
+pub fn swapchain_image_count(requested: u32, multiplier: u32, graphics_family: u32) -> u32 {
+    requested
+        .saturating_add(multiplier.saturating_sub(1))
+        .saturating_add(graphics_family)
+}
 
 /// `(vendorID, deviceID)` composite uuid, mirror of reference
 /// `Utils::getDeviceUUID`.
@@ -436,8 +443,14 @@ mod tests {
     }
 
     #[test]
-    fn x2_outs_is_one() {
-        assert_eq!(X2_OUTS, 1);
-        assert_eq!(MULTIPLIER, 2);
+    fn image_count_adds_one_per_generated_frame() {
+        assert_eq!(swapchain_image_count(3, 2, 0), 4);
+        assert_eq!(swapchain_image_count(3, 4, 0), 6);
+        assert_eq!(
+            swapchain_image_count(3, 3, 1),
+            6,
+            "plus the graphics family"
+        );
+        assert_eq!(swapchain_image_count(u32::MAX, 4, 2), u32::MAX);
     }
 }

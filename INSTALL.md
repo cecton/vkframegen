@@ -1,8 +1,8 @@
 # Installing vkframegen
 
 vkframegen is an explicit Vulkan instance layer, `VK_LAYER_vkframegen_x2`. You
-install it once. Each application that should get x2 frame generation asks for
-the layer by name; other applications never load it.
+install it once. Each application that should get frame generation (x2 by
+default) asks for the layer by name; other applications never load it.
 
 ## Requirements
 
@@ -89,7 +89,8 @@ VK_INSTANCE_LAYERS=VK_LAYER_vkframegen_x2 VKFRAMEGEN_LOG_LEVEL=info \
   vulkaninfo --summary 2>&1 | grep "config:"
 ```
 
-The expected line ends with `config: active (flow_scale=1.0, hdr=false)`. With
+The expected line ends with
+`config: active (flow_scale=1.0, hdr=false, model=Lsfg, multiplier=2)`. With
 `VKFRAMEGEN_DISABLE=1` added to the command, it ends with `config: inert`.
 Without `VK_INSTANCE_LAYERS`, the layer is not loaded and prints nothing.
 
@@ -109,8 +110,31 @@ Environment variables control the layer. The full list is in the env var table
 in `AGENTS.md`. The most useful ones:
 
 - `VKFRAMEGEN_DISABLE=1` keeps the layer loaded but passes every call through.
+- `VKFRAMEGEN_MULTIPLIER=3` (or `4`) shows two (or three) generated frames per
+  real one instead of one. `1` generates none, but still keeps vsync on and
+  limits the game to the refresh rate without queueing frames. See below.
 - `VKFRAMEGEN_LOG_LEVEL=debug` (or `trace`) logs what the layer decides.
 - `VKFRAMEGEN_LOG=/path/to/file` also writes the log to that file (stderr still gets every line).
+
+## Choosing the multiplier
+
+The layer forces vsync (FIFO), and each real frame is followed by
+multiplier − 1 generated ones, so the game itself runs at refresh rate /
+multiplier: at 144 Hz, 72 fps at x2, 48 at x3, 36 at x4, 144 at 1. Two things
+to keep in mind:
+
+- Latency grows with the multiplier. A generated frame needs the next real
+  one, which is held back by one real frame; at 144 Hz that is about 14 ms at
+  x2 and 28 ms at x4.
+- Pick a multiplier for which the game always reaches refresh / multiplier.
+  When it falls short, its real frames last one refresh more than planned and
+  motion judders.
+
+On a variable refresh rate (FreeSync) display the frames of one real frame
+are not spaced evenly; this gets worse as the multiplier grows.
+
+The `tiny` model only generates the middle frame: it accepts a multiplier of 1
+or 2, and with 3 or 4 the layer stays inert and logs why.
 
 ## Troubleshooting
 

@@ -1,5 +1,5 @@
 {
-  description = "vkframegen — Rust Vulkan explicit x2 frame-generation layer";
+  description = "vkframegen — Rust Vulkan explicit frame-generation layer";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

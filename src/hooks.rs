@@ -7,7 +7,7 @@ use crate::layer;
 use crate::{log_debug, log_error, log_info, log_trace, log_warn};
 use ash::vk::{self, AllocationCallbacks, BaseInStructure, Handle};
 
-use crate::swapctx::SwapState;
+use crate::swapctx::{PacedSwapchain, SwapState};
 
 type PfnGipa = unsafe extern "system" fn(vk::Instance, *const c_char) -> *const std::ffi::c_void;
 type PfnGdpa = unsafe extern "system" fn(vk::Device, *const c_char) -> *const std::ffi::c_void;
@@ -487,12 +487,15 @@ pub struct SwapchainCtx {
 
 /// Registry entry per live swapchain (reference trio of maps folded together):
 /// owning device, enforced present mode, the engine-backed context (or `None`
-/// while degraded), and the per-swapchain failure ladder state.
+/// while degraded or with a multiplier of 1), the present pacing of a
+/// multiplier-1 swapchain (which has no context), and the per-swapchain
+/// failure ladder state.
 #[derive(Clone)]
 pub struct SwapStates {
     pub device: isize,
     pub present_mode: vk::PresentModeKHR,
     pub ctx: Option<Arc<Mutex<SwapState>>>,
+    pub paced: Option<Arc<Mutex<PacedSwapchain>>>,
     pub consecutive_failures: u32,
     pub passthrough: bool,
 }
@@ -1553,32 +1556,40 @@ pub unsafe fn hook_vkCreateSwapchainKHR_body(
     // mutable copy of the app info, all fields preserved otherwise.
     let settings = unsafe { *p_create_info };
     let mut create_info = settings;
-    let requested_count = create_info.min_image_count;
+    // multiplier 1: no frame generation, the swapchain is only paced; the
+    // app's image count and usage stay as they are
+    let framegen = cfg.multiplier >= 2;
 
-    // +1 image for the generated frame (+ graphics family index, exact port
-    // of the reference `+ deviceInfo.queue.first` offset), clamped to the
-    // surface maximum obtained through the chain.
-    create_info.min_image_count = requested_count
-        .saturating_add(1)
-        .saturating_add(dev.graphics_family);
-    if let Some(max_images) = crate::devctx::max_image_count(dev.physical_device, settings.surface)
-        && create_info.min_image_count > max_images
-    {
-        create_info.min_image_count = max_images;
-        if rate_limit("swapchain.swapCount", 10) {
-            log_warn!(
-                "requested image count ({requested_count}) exceeds maximum allowed \
-                 ({max_images}); continuing with maximum allowed image count. \
-                 This might lead to performance degradation."
-            );
+    if framegen {
+        // one more image per generated frame (+ graphics family index),
+        // clamped to the surface maximum obtained through the chain
+        let requested_count = create_info.min_image_count;
+        create_info.min_image_count = crate::devctx::swapchain_image_count(
+            requested_count,
+            cfg.multiplier,
+            dev.graphics_family,
+        );
+        if let Some(max_images) =
+            crate::devctx::max_image_count(dev.physical_device, settings.surface)
+            && create_info.min_image_count > max_images
+        {
+            create_info.min_image_count = max_images;
+            if rate_limit("swapchain.swapCount", 10) {
+                log_warn!(
+                    "requested image count ({requested_count}) exceeds maximum allowed \
+                     ({max_images}); continuing with maximum allowed image count. \
+                     This might lead to performance degradation."
+                );
+            }
         }
+
+        // allow copy operations on swapchain images (feed + blit-back)
+        create_info.image_usage |= vk::ImageUsageFlags::TRANSFER_DST;
+        create_info.image_usage |= vk::ImageUsageFlags::TRANSFER_SRC;
     }
 
-    // allow copy operations on swapchain images (feed + blit-back)
-    create_info.image_usage |= vk::ImageUsageFlags::TRANSFER_DST;
-    create_info.image_usage |= vk::ImageUsageFlags::TRANSFER_SRC;
-
-    // performance-mode semantics: x2 framegen only, FIFO everywhere
+    // performance-mode semantics: FIFO everywhere (with present pacing, it
+    // is what limits the game to refresh / multiplier)
     create_info.present_mode = vk::PresentModeKHR::FIFO;
 
     // retire potential old swapchain BEFORE creating the new one
@@ -1598,6 +1609,23 @@ pub unsafe fn hook_vkCreateSwapchainKHR_body(
     let swapchain = unsafe { *p_swapchain };
     let sraw = swapchain.as_raw() as isize;
 
+    if !framegen {
+        insert_swap_states(
+            sraw,
+            SwapStates {
+                device: raw,
+                present_mode: vk::PresentModeKHR::FIFO,
+                ctx: None,
+                paced: Some(Arc::new(Mutex::new(PacedSwapchain::new(dev, swapchain)))),
+                consecutive_failures: 0,
+                passthrough: false,
+            },
+        );
+        log_info!("swapchain {sraw:#x} created without frame generation (multiplier 1)");
+        rate_limit_success("swapchain.swapMap");
+        return vk::Result::SUCCESS;
+    }
+
     // Context build guarded: on ANY failure the swapchain itself must still be
     // delivered to the app; it is simply registered degraded (passthrough
     // forever for that swapchain).
@@ -1611,6 +1639,7 @@ pub unsafe fn hook_vkCreateSwapchainKHR_body(
                 device: raw,
                 present_mode: vk::PresentModeKHR::FIFO,
                 ctx: None,
+                paced: None,
                 consecutive_failures: 0,
                 passthrough: true,
             },
@@ -1674,6 +1703,7 @@ pub unsafe fn hook_vkCreateSwapchainKHR_body(
                     device: raw,
                     present_mode: vk::PresentModeKHR::FIFO,
                     ctx: Some(ctx),
+                    paced: None,
                     consecutive_failures: 0,
                     passthrough: false,
                 },
@@ -1740,6 +1770,12 @@ pub unsafe fn hook_vkQueuePresentKHR_body(
         }
         return passthrough_queue_present(queue, p_present_info, None);
     };
+    // multiplier 1: the app's own present, FIFO and paced, no framegen
+    if let Some(paced) = &states.paced {
+        unsafe { force_fifo_present_modes(info.p_next) };
+        let mut guard = paced.lock().unwrap_or_else(|p| p.into_inner());
+        return unsafe { guard.present(queue, info) };
+    }
     let Some(ctx) = states.ctx else {
         // degraded at create time: permanent passthrough for this swapchain
         return passthrough_queue_present(queue, p_present_info, Some(states.device));

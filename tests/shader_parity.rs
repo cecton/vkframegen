@@ -484,9 +484,11 @@ const fn engine_payload() -> Payload {
 /// The constant-buffer configurations every case with a uniform buffer is
 /// compared under, named for the failure messages. The engine default alone
 /// leaves the HDR and advanced-colour paths of the mipmap chain untested, and
-/// a scale of exactly 1.0 hides a mistake in every product with it. The
-/// `first_iter` words are always zero in the engine today; covering them
-/// costs one variant and keeps those branches honest if that changes.
+/// a scale of exactly 1.0 hides a mistake in every product with it. A
+/// multiplier above 2 gives the generated frames timestamps other than the
+/// middle one, so `timestamp` 0.25 covers those. The `first_iter` words are
+/// always zero in the engine today; covering them costs one variant and keeps
+/// those branches honest if that changes.
 fn variants(has_uniform: bool) -> Vec<(&'static str, Payload)> {
     let default = engine_payload();
     if !has_uniform {
@@ -504,6 +506,7 @@ fn variants(has_uniform: bool) -> Vec<(&'static str, Payload)> {
         ("hdr_support", with(&[(5, 1)])),
         ("advanced_color_kind", with(&[(4, 1)])),
         ("resolution_inv_scale 2.0", with(&[(6, 2.0f32.to_bits())])),
+        ("timestamp 0.25", with(&[(7, 0.25f32.to_bits())])),
         ("first_iter", with(&[(2, 1), (3, 1)])),
     ]
 }

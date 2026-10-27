@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use ash::vk::{self, Handle as _};
 
-use crate::devctx::{MULTIPLIER, X2_OUTS, device_uuid_for, engine_flow_scale};
+use crate::devctx::{device_uuid_for, engine_flow_scale};
 use crate::fgi as engine;
 use crate::fgi::FgiResult as Result;
 use crate::fgi::VulkanError;
@@ -140,6 +140,101 @@ impl Pacing {
     }
 }
 
+/// Present pacing of one swapchain: its [`Pacing`] state and the handles
+/// the wait needs. The frame-generating [`SwapState`] paces its real frames
+/// with it; with a multiplier of 1 it is all the layer keeps for the
+/// swapchain, and [`PacedSwapchain::present`] presents the app's frames.
+pub struct PacedSwapchain {
+    dev: DevCtx,
+    swapchain: vk::SwapchainKHR,
+    pacing: Pacing,
+}
+
+impl PacedSwapchain {
+    pub fn new(dev: DevCtx, swapchain: vk::SwapchainKHR) -> Self {
+        let pacing = Pacing::new(dev.pacing && dev.next.wait_for_present.is_some());
+        log_info!(
+            "swapctx: present pacing {}",
+            if pacing.enabled() { "on" } else { "off" }
+        );
+        Self {
+            dev,
+            swapchain,
+            pacing,
+        }
+    }
+
+    /// See [`Pacing::next_id`].
+    pub fn next_id(&mut self) -> Option<u64> {
+        self.pacing.next_id()
+    }
+
+    /// After the real frame `id` was presented, wait until the previous
+    /// real frame is on screen. Never fails the present: a failing wait
+    /// turns pacing off for this swapchain instead.
+    pub fn pace(&mut self, id: u64) {
+        let Some(prev) = self.pacing.presented(id) else {
+            return;
+        };
+        let Some(wait_for_present) = self.dev.next.wait_for_present else {
+            return;
+        };
+        let res =
+            unsafe { wait_for_present(self.dev.device, self.swapchain, prev, PACING_TIMEOUT_NS) };
+        log_debug!("swapctx: pacing waited for present_id={prev}: {res:?}");
+        if let Some(why) = self.pacing.waited(res) {
+            log_warn!(
+                "swapctx: present pacing off for swapchain {:#x}: {why}",
+                self.swapchain.as_raw()
+            );
+        }
+    }
+
+    /// The app's present without frame generation (multiplier 1): the app's
+    /// present info through the chain, with a `VkPresentIdKHR` in front of
+    /// its pNext chain while pacing is on (the id for the first swapchain,
+    /// the one this state belongs to; 0, no id, for any other), then the
+    /// pacing wait. Returns the chain's result; pacing never fails it.
+    ///
+    /// # Safety
+    /// `info` must be a valid present info whose first swapchain is this
+    /// one; `queue` a queue of the owning device.
+    pub unsafe fn present(
+        &mut self,
+        queue: vk::Queue,
+        info: &vk::PresentInfoKHR<'_>,
+    ) -> vk::Result {
+        let Some(queue_present) = self.dev.next.queue_present else {
+            if rate_limit("swapctx.no_present_fn_paced", 5) {
+                log_error!("swapctx: no chain vkQueuePresentKHR (paced present)");
+            }
+            return vk::Result::ERROR_INITIALIZATION_FAILED;
+        };
+        let pacing_id = self.pacing.next_id().filter(|_| info.swapchain_count > 0);
+        let mut ids = vec![0; info.swapchain_count as usize];
+        if let (Some(id), Some(first)) = (pacing_id, ids.first_mut()) {
+            *first = id;
+        }
+        let mut present_id = vk::PresentIdKHR::default().present_ids(&ids);
+        present_id.p_next = info.p_next;
+        let mut patched = *info;
+        if pacing_id.is_some() {
+            patched.p_next = (&raw const present_id).cast();
+        }
+        log_debug!(
+            "swapctx: present without framegen present_id={}",
+            pacing_id.unwrap_or(0)
+        );
+        let res = unsafe { queue_present(queue, &patched) };
+        if let Some(id) = pacing_id
+            && (res == vk::Result::SUCCESS || res == vk::Result::SUBOPTIMAL_KHR)
+        {
+            self.pace(id);
+        }
+        res
+    }
+}
+
 /// Vulkan result accepted for swapchain acquire/present operations.
 pub fn swap_ok(res: vk::Result) -> Result<()> {
     if res == vk::Result::SUCCESS || res == vk::Result::SUBOPTIMAL_KHR {
@@ -206,8 +301,8 @@ pub struct PassInfo {
 }
 
 impl PassInfo {
-    /// Per-slot vectors sized to `multiplier - 1` (x2: `X2_OUTS`), contents
-    /// created fresh each frame inside `present` exactly like the reference.
+    /// Per-slot vectors sized to `multiplier - 1`, contents created fresh
+    /// each frame inside `present` exactly like the reference.
     pub fn new_with_outs(outs: usize) -> PassInfo {
         let vec_outs = |outs: usize| -> Vec<OptSem> { (0..outs).map(|_| None).collect() };
         PassInfo {
@@ -232,7 +327,7 @@ pub struct SwapState {
     out_n: Vec<mini::Image>,
     ctx_id: i32,
     frame_idx: AtomicU64,
-    pacing: Pacing,
+    paced: PacedSwapchain,
     pass_infos: [PassInfo; SLOT_COUNT],
     // declared AFTER pass_infos on purpose: Rust drops fields in declaration
     // order, and the PassInfo command buffers must be freed while the pool is
@@ -242,9 +337,10 @@ pub struct SwapState {
 }
 
 impl SwapState {
-    /// Create the swapchain context (one per swapchain): export images for
-    /// the engine feed, initialize the x2 engine for this device's uuid, and
-    /// build the 8-slot pass table.
+    /// Create the swapchain context (one per swapchain, multiplier 2 or
+    /// more): export images for the engine feed, one output per generated
+    /// frame, initialize the engine for this device's uuid, and build the
+    /// 8-slot pass table.
     ///
     /// # Safety
     /// `device`/`swapchain`/`images` must be live handles; single-threaded.
@@ -262,14 +358,22 @@ impl SwapState {
         }
         let cfg = layer::read();
         log_info!(
-            "swapctx: new swapchain {:#x} extent={{w:{} h:{}}} images={} hdr={} flow_scale={}",
+            "swapctx: new swapchain {:#x} extent={{w:{} h:{}}} images={} hdr={} flow_scale={} multiplier={}",
             swapchain.as_raw(),
             extent.width,
             extent.height,
             images.len(),
             cfg.hdr,
-            cfg.flow_scale
+            cfg.flow_scale,
+            cfg.multiplier
         );
+        if cfg.multiplier < 2 {
+            return Err(VulkanError::new(
+                vk::Result::ERROR_INITIALIZATION_FAILED,
+                "swapctx: multiplier 1 generates no frames",
+            ));
+        }
+        let outs = (cfg.multiplier - 1) as usize;
         let format = format_for(cfg.hdr);
         let next = dev.next;
         let device = dev.device;
@@ -304,9 +408,9 @@ impl SwapState {
         let (frame_0, fd_0) = export(vk::ImageUsageFlags::TRANSFER_DST)?;
         let (frame_1, fd_1) = export(vk::ImageUsageFlags::TRANSFER_DST)?;
 
-        let mut out_fds: Vec<OwnedFd> = Vec::with_capacity(X2_OUTS);
-        let mut out_n = Vec::with_capacity(X2_OUTS);
-        for _ in 0..X2_OUTS {
+        let mut out_fds: Vec<OwnedFd> = Vec::with_capacity(outs);
+        let mut out_n = Vec::with_capacity(outs);
+        for _ in 0..outs {
             let (image, fd) = export(vk::ImageUsageFlags::TRANSFER_SRC)?;
             out_n.push(image);
             out_fds.push(fd);
@@ -316,7 +420,6 @@ impl SwapState {
         // private instance and device itself; see hooks::EngineInstanceGuard)
         let uuid = device_uuid_for(physical_device).map_err(fail)?;
 
-        let generation_count = MULTIPLIER - 1;
         // Engine initialization failure is terminal for the process
         // (AGENTS contract): flip force_2x once, then passthrough everything.
         unsafe {
@@ -324,7 +427,7 @@ impl SwapState {
                 uuid,
                 cfg.hdr,
                 engine_flow_scale(cfg.flow_scale),
-                u64::from(generation_count),
+                outs as u64,
                 cfg.model,
             )
         }
@@ -350,14 +453,10 @@ impl SwapState {
                 return Err(fail(e));
             }
         };
-        let pass_infos = std::array::from_fn(|_| PassInfo::new_with_outs(X2_OUTS));
+        let pass_infos = std::array::from_fn(|_| PassInfo::new_with_outs(outs));
 
         log_info!("swapctx: created engine context id {ctx_id}");
-        let pacing = Pacing::new(dev.pacing && next.wait_for_present.is_some());
-        log_info!(
-            "swapctx: present pacing {}",
-            if pacing.enabled() { "on" } else { "off" }
-        );
+        let paced = PacedSwapchain::new(dev, swapchain);
         Ok(Arc::new(Mutex::new(SwapState {
             dev,
             swapchain,
@@ -368,7 +467,7 @@ impl SwapState {
             out_n,
             ctx_id,
             frame_idx: AtomicU64::new(0),
-            pacing,
+            paced,
             pass_infos,
             cmd_pool,
         })))
@@ -390,7 +489,7 @@ impl SwapState {
     }
 
     /// The present protocol, ported from reference `LsContext::present`
-    /// (6-step dance, x2-limited to one intermediary frame).
+    /// (6-step dance, one generated frame per engine output).
     ///
     /// # Safety
     /// `queue` must be the graphics queue of the owning device; `p_next` must
@@ -513,8 +612,9 @@ impl SwapState {
         self.pass_infos[si].pre_copy_buf = Some(pre_copy_buf);
 
         // 2. render intermediary frames via the engine
-        let mut out_gold: Vec<engine::FdClaim> = Vec::with_capacity(X2_OUTS);
-        for r in 0..X2_OUTS {
+        let outs = self.out_n.len();
+        let mut out_gold: Vec<engine::FdClaim> = Vec::with_capacity(outs);
+        for r in 0..outs {
             let mut fd: RawFd = -1;
             self.pass_infos[si].render_semaphores[r] =
                 Some(unsafe { mini::Semaphore::export(next, device, &mut fd) }?);
@@ -661,12 +761,12 @@ impl SwapState {
 
         // 6. present actual next frame (the game's real frame)
         let last_prev_post_copy_semaphore = unwrap_sema(
-            &self.pass_infos[si].prev_post_copy_semaphores[X2_OUTS - 1],
+            &self.pass_infos[si].prev_post_copy_semaphores[outs - 1],
             "final present wait (last prev_post_copy)",
         )?;
         let wait_semaphores = [last_prev_post_copy_semaphore];
         let present_indices = [present_idx];
-        let pacing_id = self.pacing.next_id();
+        let pacing_id = self.paced.next_id();
         let present_ids = [pacing_id.unwrap_or(0)];
         let mut present_id_info = vk::PresentIdKHR::default().present_ids(&present_ids);
         let mut present_info = vk::PresentInfoKHR::default()
@@ -704,31 +804,9 @@ impl SwapState {
             frame_idx + 1
         );
         if let Some(id) = pacing_id {
-            self.pace(id);
+            self.paced.pace(id);
         }
         Ok(res)
-    }
-
-    /// Present pacing (see [`Pacing`]): after the real frame `id` was
-    /// presented, wait until the previous real frame is on screen. Never
-    /// fails the present: a failing wait turns pacing off for this
-    /// swapchain instead.
-    fn pace(&mut self, id: u64) {
-        let Some(prev) = self.pacing.presented(id) else {
-            return;
-        };
-        let Some(wait_for_present) = self.dev.next.wait_for_present else {
-            return;
-        };
-        let res =
-            unsafe { wait_for_present(self.dev.device, self.swapchain, prev, PACING_TIMEOUT_NS) };
-        log_debug!("swapctx: pacing waited for present_id={prev}: {res:?}");
-        if let Some(why) = self.pacing.waited(res) {
-            log_warn!(
-                "swapctx: present pacing off for swapchain {:#x}: {why}",
-                self.swapchain.as_raw()
-            );
-        }
     }
 }
 
@@ -1125,8 +1203,9 @@ mod tests {
             }
         }
 
-        fn stub_state() -> SwapState {
+        fn stub_state(outs: usize) -> SwapState {
             let dev = stub_dev();
+            let swapchain = vk::SwapchainKHR::from_raw(4);
             let extent = vk::Extent2D {
                 width: 8,
                 height: 8,
@@ -1151,18 +1230,22 @@ mod tests {
             };
             SwapState {
                 dev,
-                swapchain: vk::SwapchainKHR::from_raw(4),
+                swapchain,
                 swapchain_images: (0..u64::from(SWAP_IMAGES))
                     .map(|i| vk::Image::from_raw(0x9000 + i))
                     .collect(),
                 extent,
                 frame_0: image(),
                 frame_1: image(),
-                out_n: vec![image()],
+                out_n: (0..outs).map(|_| image()).collect(),
                 ctx_id: 7,
                 frame_idx: AtomicU64::new(0),
-                pacing: Pacing::default(),
-                pass_infos: std::array::from_fn(|_| PassInfo::new_with_outs(X2_OUTS)),
+                paced: PacedSwapchain {
+                    dev,
+                    swapchain,
+                    pacing: Pacing::default(),
+                },
+                pass_infos: std::array::from_fn(|_| PassInfo::new_with_outs(outs)),
                 cmd_pool: unsafe { mini::CommandPool::new(dev.next, dev.device, 0) }.unwrap(),
             }
         }
@@ -1188,11 +1271,11 @@ mod tests {
         }
 
         /// The reference present routine (lsfg-vk src/context.cpp
-        /// `LsContext::present`), asserted by semaphore role rather than by
-        /// handle value, over more than one wrap of the 8-slot pass table.
-        #[test]
-        fn present_follows_reference_protocol() {
-            let mut st = stub_state();
+        /// `LsContext::present`) with `outs` generated frames, asserted by
+        /// semaphore role rather than by handle value, over more than one
+        /// wrap of the 8-slot pass table.
+        fn check_reference_protocol(outs: usize) {
+            let mut st = stub_state(outs);
             let mut prev_pre_copy_1 = None;
             for f in 0..(SLOT_COUNT as u32 + 2) {
                 EVS.with(|e| e.borrow_mut().clear());
@@ -1208,6 +1291,7 @@ mod tests {
                 };
                 assert_eq!(res.unwrap(), vk::Result::SUCCESS);
                 let ev = EVS.with(|e| e.borrow().clone());
+                assert_eq!(ev.len(), 3 + 3 * outs, "frame {f}: call count {ev:#?}");
                 let [
                     Ev::Submit {
                         waits: pre_w,
@@ -1217,22 +1301,7 @@ mod tests {
                         in_sem: Some(engine_in),
                         out_sems,
                     },
-                    Ev::Acquire { signal: acq },
-                    Ev::Submit {
-                        waits: post_w,
-                        signals: post_s,
-                    },
-                    Ev::Present {
-                        waits: gen_w,
-                        image: gen_img,
-                        app_pnext: true,
-                    },
-                    Ev::Present {
-                        waits: real_w,
-                        image: real_img,
-                        app_pnext: false,
-                    },
-                ] = ev.as_slice()
+                ] = &ev[..2]
                 else {
                     panic!("frame {f}: unexpected call sequence {ev:#?}");
                 };
@@ -1241,32 +1310,83 @@ mod tests {
                 want.extend(prev_pre_copy_1);
                 assert_eq!(pre_w, &want, "frame {f}: pre-copy waits");
                 assert_eq!(pre_s.len(), 2, "frame {f}: pre-copy signals");
-                // 2. engine consumes preCopy[0] (exported), hands back render[0]
+                // 2. engine consumes preCopy[0] (exported), hands back render[i]
                 assert_eq!(
                     *engine_in, pre_s[0],
                     "frame {f}: engine input is preCopy[0]"
                 );
-                assert_eq!(out_sems.len(), X2_OUTS);
-                // 3+4. post-copy waits [acquire, render]; signals [postCopy, prevPostCopy]
+                assert_eq!(out_sems.len(), outs);
+                let mut prev_post_copy: Option<u64> = None;
+                for (i, gen_ev) in ev[2..2 + 3 * outs].chunks(3).enumerate() {
+                    let [
+                        Ev::Acquire { signal: acq },
+                        Ev::Submit {
+                            waits: post_w,
+                            signals: post_s,
+                        },
+                        Ev::Present {
+                            waits: gen_w,
+                            image: gen_img,
+                            app_pnext,
+                        },
+                    ] = gen_ev
+                    else {
+                        panic!("frame {f} generated {i}: unexpected call sequence {ev:#?}");
+                    };
+                    // 3+4. post-copy waits [acquire, render]; signals [postCopy, prevPostCopy]
+                    assert_eq!(
+                        post_w,
+                        &vec![*acq, out_sems[i]],
+                        "frame {f} generated {i}: post-copy waits"
+                    );
+                    assert_eq!(
+                        post_s.len(),
+                        2,
+                        "frame {f} generated {i}: post-copy signals"
+                    );
+                    // 5. generated frame: waits postCopy (+ the previous
+                    // generated frame's prevPostCopy), acquired image, app
+                    // pNext on the first only
+                    let mut want = vec![post_s[0]];
+                    want.extend(prev_post_copy);
+                    assert_eq!(gen_w, &want, "frame {f} generated {i}: present waits");
+                    assert_eq!(*gen_img, ACQUIRED_IMAGE);
+                    assert_eq!(*app_pnext, i == 0, "frame {f} generated {i}: app pNext");
+                    prev_post_copy = Some(post_s[1]);
+                }
+                // 6. real frame: waits the last prevPostCopy, app's own image index
+                let Some(Ev::Present {
+                    waits: real_w,
+                    image: real_img,
+                    app_pnext: false,
+                }) = ev.last()
+                else {
+                    panic!("frame {f}: unexpected call sequence {ev:#?}");
+                };
                 assert_eq!(
-                    post_w,
-                    &vec![*acq, out_sems[0]],
-                    "frame {f}: post-copy waits"
+                    real_w,
+                    &vec![prev_post_copy.unwrap()],
+                    "frame {f}: real present waits"
                 );
-                assert_eq!(post_s.len(), 2, "frame {f}: post-copy signals");
-                // 5. generated frame: waits postCopy, acquired image, carries app pNext
-                assert_eq!(
-                    gen_w,
-                    &vec![post_s[0]],
-                    "frame {f}: generated present waits"
-                );
-                assert_eq!(*gen_img, ACQUIRED_IMAGE);
-                // 6. real frame: waits prevPostCopy, app's own image index
-                assert_eq!(real_w, &vec![post_s[1]], "frame {f}: real present waits");
                 assert_eq!(*real_img, app_idx);
                 prev_pre_copy_1 = Some(pre_s[1]);
             }
             assert_eq!(st.frame_idx(), u64::from(SLOT_COUNT as u32 + 2));
+        }
+
+        #[test]
+        fn present_follows_reference_protocol_x2() {
+            check_reference_protocol(1);
+        }
+
+        #[test]
+        fn present_follows_reference_protocol_x3() {
+            check_reference_protocol(2);
+        }
+
+        #[test]
+        fn present_follows_reference_protocol_x4() {
+            check_reference_protocol(3);
         }
 
         /// Runs `frames` frames with pacing on and returns the present ids
@@ -1278,9 +1398,18 @@ mod tests {
             wait_result: vk::Result,
             fail_present_at: usize,
         ) -> (Vec<u64>, Vec<u64>) {
-            let mut st = stub_state();
-            st.dev.next.wait_for_present = Some(wait_for_present);
-            st.pacing = Pacing::new(true);
+            run_paced_outs(1, frames, wait_result, fail_present_at)
+        }
+
+        fn run_paced_outs(
+            outs: usize,
+            frames: u32,
+            wait_result: vk::Result,
+            fail_present_at: usize,
+        ) -> (Vec<u64>, Vec<u64>) {
+            let mut st = stub_state(outs);
+            st.paced.dev.next.wait_for_present = Some(wait_for_present);
+            st.paced.pacing = Pacing::new(true);
             DECODE_PNEXT.with(|d| *d.borrow_mut() = true);
             WAIT_RESULT.with(|r| *r.borrow_mut() = wait_result);
             FAIL_PRESENT_AT.with(|f| *f.borrow_mut() = fail_present_at);
@@ -1313,6 +1442,102 @@ mod tests {
             assert_eq!(waits, vec![1, 2, 3]);
         }
 
+        /// With several generated frames per real one, still only the real
+        /// frames carry an id.
+        #[test]
+        fn pacing_ids_real_frames_only_x3() {
+            let (ids, waits) = run_paced_outs(2, 3, vk::Result::SUCCESS, 0);
+            assert_eq!(ids, vec![0, 0, 1, 0, 0, 2, 0, 0, 3]);
+            assert_eq!(waits, vec![1, 2]);
+        }
+
+        /// Multiplier 1: `frames` app presents through a paced swapchain
+        /// with pacing on, carrying the app's semaphore, image and pNext;
+        /// returns the present ids and the waited ids.
+        fn run_unframed(frames: u32, fail_present_at: usize) -> (Vec<u64>, Vec<u64>) {
+            let mut dev = stub_dev();
+            dev.pacing = true;
+            dev.next.wait_for_present = Some(wait_for_present);
+            let mut paced = PacedSwapchain::new(dev, vk::SwapchainKHR::from_raw(4));
+            DECODE_PNEXT.with(|d| *d.borrow_mut() = true);
+            FAIL_PRESENT_AT.with(|f| *f.borrow_mut() = fail_present_at);
+            // an app pNext node the present id must be chained in front of
+            let app_node = vk::PresentRegionsKHR::default();
+            let swapchain = [vk::SwapchainKHR::from_raw(4)];
+            let game = [vk::Semaphore::from_raw(GAME_SEM)];
+            for f in 0..frames {
+                EVS.with(|e| e.borrow_mut().clear());
+                let image = [f % SWAP_IMAGES];
+                let mut info = vk::PresentInfoKHR::default()
+                    .wait_semaphores(&game)
+                    .swapchains(&swapchain)
+                    .image_indices(&image);
+                info.p_next = (&raw const app_node).cast();
+                let res = unsafe { paced.present(vk::Queue::from_raw(3), &info) };
+                if fail_present_at == 0 {
+                    assert_eq!(res, vk::Result::SUCCESS);
+                    let ev = EVS.with(|e| e.borrow().clone());
+                    assert_eq!(
+                        ev,
+                        vec![Ev::Present {
+                            waits: vec![GAME_SEM],
+                            image: image[0],
+                            app_pnext: true,
+                        }]
+                    );
+                }
+                // the app's chain is untouched
+                assert!(app_node.p_next.is_null());
+                assert_eq!(info.p_next, (&raw const app_node).cast());
+            }
+            (
+                PRESENT_IDS.with(|v| v.borrow().clone()),
+                WAITS.with(|w| w.borrow().clone()),
+            )
+        }
+
+        /// Multiplier 1: every app present carries an id and waits for the
+        /// previous one, with no framegen work around it.
+        #[test]
+        fn unframed_present_paces_every_frame() {
+            let (ids, waits) = run_unframed(4, 0);
+            assert_eq!(ids, vec![1, 2, 3, 4]);
+            assert_eq!(waits, vec![1, 2, 3]);
+        }
+
+        /// Multiplier 1: a failed present burns its id and is not waited for.
+        #[test]
+        fn unframed_failed_present_burns_its_id() {
+            let (ids, waits) = run_unframed(4, 2);
+            assert_eq!(ids, vec![1, 2, 3, 4]);
+            assert_eq!(waits, vec![1, 3]);
+        }
+
+        /// Multiplier 1 with pacing off: the app's present info goes through
+        /// as it is.
+        #[test]
+        fn unframed_present_without_pacing_passes_through() {
+            let mut paced = PacedSwapchain::new(stub_dev(), vk::SwapchainKHR::from_raw(4));
+            DECODE_PNEXT.with(|d| *d.borrow_mut() = true);
+            let swapchain = [vk::SwapchainKHR::from_raw(4)];
+            let image = [1];
+            let info = vk::PresentInfoKHR::default()
+                .swapchains(&swapchain)
+                .image_indices(&image);
+            let res = unsafe { paced.present(vk::Queue::from_raw(3), &info) };
+            assert_eq!(res, vk::Result::SUCCESS);
+            assert_eq!(PRESENT_IDS.with(|v| v.borrow().clone()), vec![0]);
+            assert_eq!(
+                EVS.with(|e| e.borrow().clone()),
+                vec![Ev::Present {
+                    waits: vec![],
+                    image: 1,
+                    app_pnext: false,
+                }]
+            );
+            assert!(WAITS.with(|w| w.borrow().is_empty()));
+        }
+
         /// A WSI that never reports presents turns pacing off after
         /// PACING_MAX_TIMEOUTS waits; the presents themselves still succeed.
         #[test]
@@ -1336,7 +1561,7 @@ mod tests {
         /// (no engine import ever happens) and must not advance the frame.
         #[test]
         fn present_error_path_closes_exported_fds() {
-            let mut st = stub_state();
+            let mut st = stub_state(1);
             FAIL_FD_AT.with(|f| *f.borrow_mut() = 2); // pre-copy export ok, render export fails
             let res = unsafe {
                 st.present_with(
@@ -1406,7 +1631,8 @@ mod tests {
             assert!(e.msg.contains("vkGetPhysicalDeviceProperties"), "{e}");
             assert_eq!(
                 MEM_EXPORTED.with(|e| *e.borrow()),
-                2 + X2_OUTS,
+                // the two feed images and one output per generated frame
+                1 + layer::read().multiplier as usize,
                 "every image fd was exported"
             );
             assert_eq!(open_marked(), 0, "exported image fd still open after error");
@@ -1529,12 +1755,12 @@ mod tests {
 
     #[test]
     fn pass_info_sized_to_outs() {
-        let pass = PassInfo::new_with_outs(X2_OUTS);
-        assert_eq!(pass.render_semaphores.len(), 1);
-        assert_eq!(pass.acquire_semaphores.len(), 1);
-        assert_eq!(pass.post_copy_bufs.len(), 1);
-        assert_eq!(pass.post_copy_semaphores.len(), 1);
-        assert_eq!(pass.prev_post_copy_semaphores.len(), 1);
+        let pass = PassInfo::new_with_outs(3);
+        assert_eq!(pass.render_semaphores.len(), 3);
+        assert_eq!(pass.acquire_semaphores.len(), 3);
+        assert_eq!(pass.post_copy_bufs.len(), 3);
+        assert_eq!(pass.post_copy_semaphores.len(), 3);
+        assert_eq!(pass.prev_post_copy_semaphores.len(), 3);
         assert!(pass.render_semaphores[0].is_none());
         assert!(pass.pre_copy_buf.is_none());
         assert!(pass.pre_copy_semaphores[0].is_none());
