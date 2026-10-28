@@ -1,8 +1,8 @@
 # Installing vkframegen
 
-vkframegen is an explicit Vulkan instance layer, `VK_LAYER_vkframegen_x2`. You
+vkframegen is an explicit Vulkan instance layer, `VK_LAYER_vkframegen`. You
 install it once. Each application that should get frame generation (x2 by
-default) asks for the layer by name; other applications never load it.
+default, x3 or x4 on request) asks for the layer by name; other applications never load it.
 
 ## Requirements
 
@@ -63,7 +63,7 @@ cargo build --release
 
 Until step 2 has run, this fails at compile time with a `couldn't read` error for
 a missing `src/shaders/<name>.spv`.
-It produces `target/release/libvkframegen_x2.so`. If `CARGO_TARGET_DIR` is
+It produces `target/release/libvkframegen.so`. If `CARGO_TARGET_DIR` is
 set, the library is written there instead, and `install.sh` looks for it there.
 
 ## 4. Install
@@ -85,7 +85,7 @@ The install is a copy, not a link. Run `install.sh` again after every rebuild.
 Ask the loader for the layer and read the layer's own startup line:
 
 ```sh
-VK_INSTANCE_LAYERS=VK_LAYER_vkframegen_x2 VKFRAMEGEN_LOG_LEVEL=info \
+VK_INSTANCE_LAYERS=VK_LAYER_vkframegen VKFRAMEGEN_LOG_LEVEL=info \
   vulkaninfo --summary 2>&1 | grep "config:"
 ```
 
@@ -99,11 +99,11 @@ Without `VK_INSTANCE_LAYERS`, the layer is not loaded and prints nothing.
 Start an application with the layer requested:
 
 ```sh
-VK_INSTANCE_LAYERS=VK_LAYER_vkframegen_x2 ./your-application
+VK_INSTANCE_LAYERS=VK_LAYER_vkframegen ./your-application
 ```
 
 For Steam, the launch option is
-`VK_INSTANCE_LAYERS=VK_LAYER_vkframegen_x2 %command%`. This form is not tested
+`VK_INSTANCE_LAYERS=VK_LAYER_vkframegen %command%`. This form is not tested
 here.
 
 Environment variables control the layer. The full list is in the env var table
@@ -139,7 +139,7 @@ are not spaced evenly; this gets worse as the multiplier grows.
   (generate the shaders, `cargo build --release`) first.
 - **No `config:` line.** Either the layer was not requested, or the loader could
   not load it. Run the check from step 5 with `VK_LOADER_DEBUG=layer` added and
-  `grep "config:"` replaced by `grep "config:\|vkframegen_x2"`. A `was not found`
+  `grep "config:"` replaced by `grep "config:\|vkframegen"`. A `was not found`
   message means the loader does not see the manifest: check that `install.sh`
   ran for the same `$XDG_DATA_HOME` (or `~/.local/share`). A `cannot open shared
   object file` message means the manifest's `library_path` names a missing file:
@@ -151,6 +151,6 @@ are not spaced evenly; this gets worse as the multiplier grows.
 ## Uninstall
 
 ```sh
-rm "${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/explicit_layer.d/libvkframegen_x2.so" \
-   "${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/explicit_layer.d/VkLayer_vkframegen_x2.json"
+rm "${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/explicit_layer.d/libvkframegen.so" \
+   "${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/explicit_layer.d/VkLayer_vkframegen.json"
 ```

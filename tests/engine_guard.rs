@@ -1,7 +1,7 @@
 //! Own test binary: the guard flips a process-global flag, which would race
 //! the unit tests running in parallel threads of the lib test binary.
 
-use vkframegen_x2::hooks::{EngineInstanceGuard, env_disabled};
+use vkframegen::hooks::{EngineInstanceGuard, env_disabled};
 
 #[test]
 fn engine_instance_guard_scopes_passthrough() {

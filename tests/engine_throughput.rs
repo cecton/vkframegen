@@ -31,7 +31,7 @@
 use std::time::{Duration, Instant};
 
 use ash::vk;
-use vkframegen_x2::fgi::{self, FdClaim};
+use vkframegen::fgi::{self, FdClaim};
 
 #[path = "common/require_gpu.rs"]
 mod require_gpu;

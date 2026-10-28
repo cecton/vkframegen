@@ -32,16 +32,15 @@ the DLL is never touched at runtime. The project also ships its own network,
 ## Naming
 
 Project name: VkFrameGen. Crate: `vkframegen`. Library:
-`libvkframegen_x2.so`. Layer: `VK_LAYER_vkframegen_x2`, distinct from the
-reference layer's so both can coexist; the `x2` predates the configurable
-multiplier and stays so existing `VK_INSTANCE_LAYERS` settings keep working.
+`libvkframegen.so`. Layer: `VK_LAYER_vkframegen`, distinct from the
+reference layer's so both can coexist.
 The internal frame-generation engine module is called `fgi`. The reference
 layer and `Lossless.dll` are named where the project depends on them (shader
 extraction, the `lsfg` model, protocol comments).
 
 ## Architecture
 
-Single cdylib `libvkframegen_x2.so` built with `cargo build --release`.
+Single cdylib `libvkframegen.so` built with `cargo build --release`.
 Modules under `src/`:
 
 - `lib.rs` — module tree and the library constructor (`.init_array`), which
@@ -266,8 +265,8 @@ ladder firings. Repeated failures are rate-limited.
 
 `install.sh` copies:
 
-- `target/release/libvkframegen_x2.so` (or under `CARGO_TARGET_DIR`)
-- the manifest template `VkLayer_vkframegen_x2.json`, with `@LIBRARY_PATH@`
+- `target/release/libvkframegen.so` (or under `CARGO_TARGET_DIR`)
+- the manifest template `VkLayer_vkframegen.json`, with `@LIBRARY_PATH@`
   replaced by the installed library's absolute path
 
 into `$XDG_DATA_HOME/vulkan/explicit_layer.d/` (`~/.local/share` when unset or
@@ -286,7 +285,7 @@ There is no CI; checks run locally (details in AGENTS.md):
   PyTorch, x4 over two real frames), `engine_throughput` (frame-time ceiling).
 - `cargo bench`: engine, present path (paced and unpaced) and hook helpers.
 - Real-device verification is manual by the user: run a Vulkan app
-  (e.g. vkcube) with `VK_INSTANCE_LAYERS=VK_LAYER_vkframegen_x2` and confirm
+  (e.g. vkcube) with `VK_INSTANCE_LAYERS=VK_LAYER_vkframegen` and confirm
   the multiplied frame rate, then with `VKFRAMEGEN_DISABLE=1` added, then
   without the request (layer not loaded). The log must show every state
   transition.

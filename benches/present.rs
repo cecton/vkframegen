@@ -1,5 +1,5 @@
 //! End-to-end present benchmark through the real Vulkan loader with the
-//! freshly built layer (`<target dir>/release/libvkframegen_x2.so`) injected as
+//! freshly built layer (`<target dir>/release/libvkframegen.so`) injected as
 //! an extra explicit instance layer (requested through `VK_INSTANCE_LAYERS`),
 //! on a `VK_EXT_headless_surface` swapchain (no window). Measures what the
 //! application sees: the CPU time of its `vkQueuePresentKHR` call and the wall
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use ash::vk;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 
-const BENCH_LAYER: &str = "VK_LAYER_vkframegen_x2_bench";
+const BENCH_LAYER: &str = "VK_LAYER_vkframegen_bench";
 /// idle gap before each paced frame; longer than one active 1440p frame
 const PACE: Duration = Duration::from_millis(2);
 const RESOLUTIONS: [(&str, u32, u32); 2] = [("1080p", 1920, 1080), ("1440p", 2560, 1440)];
@@ -48,7 +48,7 @@ fn inject_layer() -> Option<()> {
     // absolute: the loader resolves a relative library_path against the
     // manifest's directory, not the working directory
     let profile_dir = std::path::absolute(target_dir.join("release")).ok()?;
-    let lib = profile_dir.join("libvkframegen_x2.so");
+    let lib = profile_dir.join("libvkframegen.so");
     if !lib.exists() {
         eprintln!("present bench skipped: {} not built", lib.display());
         return None;
@@ -73,12 +73,12 @@ fn inject_layer() -> Option<()> {
 }}"#,
         lib.display()
     );
-    std::fs::write(dir.join("VkLayer_vkframegen_x2_bench.json"), manifest).ok()?;
+    std::fs::write(dir.join("VkLayer_vkframegen_bench.json"), manifest).ok()?;
     // single-threaded at this point: no concurrent getenv
     unsafe {
         std::env::set_var("VK_ADD_LAYER_PATH", &dir);
         std::env::set_var("VK_INSTANCE_LAYERS", BENCH_LAYER);
-        std::env::set_var("VK_LOADER_LAYERS_DISABLE", "VK_LAYER_vkframegen_x2");
+        std::env::set_var("VK_LOADER_LAYERS_DISABLE", "VK_LAYER_vkframegen");
         if std::env::var_os("VKFRAMEGEN_LOG_LEVEL").is_none() {
             std::env::set_var("VKFRAMEGEN_LOG_LEVEL", "warn");
         }

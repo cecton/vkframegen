@@ -8,7 +8,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 target="${CARGO_TARGET_DIR:-$root/target}"
-lib="$target/release/libvkframegen_x2.so"
+lib="$target/release/libvkframegen.so"
 # where the loader looks: $XDG_DATA_HOME, or ~/.local/share when it is unset or empty
 dest="${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/explicit_layer.d"
 
@@ -28,7 +28,7 @@ bs='\'
 dq='"'
 json_dest=${dest//"$bs"/"$bs$bs"}
 json_dest=${json_dest//"$dq"/"$bs$dq"}
-manifest="$(<"$root/VkLayer_vkframegen_x2.json")"
-printf '%s\n' "${manifest//@LIBRARY_PATH@/"$json_dest/libvkframegen_x2.so"}" \
-  > "$dest/VkLayer_vkframegen_x2.json"
-echo "installed to $dest (request with VK_INSTANCE_LAYERS=VK_LAYER_vkframegen_x2)"
+manifest="$(<"$root/VkLayer_vkframegen.json")"
+printf '%s\n' "${manifest//@LIBRARY_PATH@/"$json_dest/libvkframegen.so"}" \
+  > "$dest/VkLayer_vkframegen.json"
+echo "installed to $dest (request with VK_INSTANCE_LAYERS=VK_LAYER_vkframegen)"

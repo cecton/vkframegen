@@ -1,7 +1,7 @@
 {
   "file_format_version": "1.0.0",
   "layer": {
-    "name": "VK_LAYER_vkframegen_x2",
+    "name": "VK_LAYER_vkframegen",
     "type": "GLOBAL",
     "api_version": "1.4.313",
     "library_path": "@LIBRARY_PATH@",

@@ -5,7 +5,6 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [lib]
-name = "vkframegen_x2"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

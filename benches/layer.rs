@@ -7,7 +7,7 @@ use std::hint::black_box;
 
 use ash::vk::{self, Handle as _};
 use criterion::{Criterion, criterion_group, criterion_main};
-use vkframegen_x2::{hooks, layer, log_debug};
+use vkframegen::{hooks, layer, log_debug};
 
 fn layer_helpers(c: &mut Criterion) {
     // a non-null fake device: unknown names fall through to the (empty)

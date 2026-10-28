@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use ash::vk;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use vkframegen_x2::fgi::{self, FdClaim};
+use vkframegen::fgi::{self, FdClaim};
 
 const FIRST_DEVICE: u64 = 0x1463_ABAC;
 const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;

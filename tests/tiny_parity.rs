@@ -24,20 +24,20 @@
 use std::sync::Arc;
 
 use ash::vk;
-use vkframegen_x2::fgi::Model;
-use vkframegen_x2::fgi::core::buffer::Buffer;
-use vkframegen_x2::fgi::core::commandbuffer::CommandBuffer;
-use vkframegen_x2::fgi::core::commandpool::CommandPool;
-use vkframegen_x2::fgi::core::descriptorpool::DescriptorPool;
-use vkframegen_x2::fgi::core::fence::Fence;
-use vkframegen_x2::fgi::core::image::Image;
-use vkframegen_x2::fgi::device::Device;
-use vkframegen_x2::fgi::forward::{Posts, proc_of};
-use vkframegen_x2::fgi::instance::Instance;
-use vkframegen_x2::fgi::pass::EngineCtx;
-use vkframegen_x2::fgi::pass::tiny::Tiny;
-use vkframegen_x2::fgi::pool::resource::ResourcePool;
-use vkframegen_x2::fgi::pool::shader::ShaderPool;
+use vkframegen::fgi::Model;
+use vkframegen::fgi::core::buffer::Buffer;
+use vkframegen::fgi::core::commandbuffer::CommandBuffer;
+use vkframegen::fgi::core::commandpool::CommandPool;
+use vkframegen::fgi::core::descriptorpool::DescriptorPool;
+use vkframegen::fgi::core::fence::Fence;
+use vkframegen::fgi::core::image::Image;
+use vkframegen::fgi::device::Device;
+use vkframegen::fgi::forward::{Posts, proc_of};
+use vkframegen::fgi::instance::Instance;
+use vkframegen::fgi::pass::EngineCtx;
+use vkframegen::fgi::pass::tiny::Tiny;
+use vkframegen::fgi::pool::resource::ResourcePool;
+use vkframegen::fgi::pool::shader::ShaderPool;
 
 #[path = "common/require_gpu.rs"]
 mod require_gpu;

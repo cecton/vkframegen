@@ -15,7 +15,7 @@ fn main() {
             );
         }
         let want =
-            CString::new(std::env::var("SMOKE_LAYER").unwrap_or("VK_LAYER_vkframegen_x2".into()))
+            CString::new(std::env::var("SMOKE_LAYER").unwrap_or("VK_LAYER_vkframegen".into()))
                 .unwrap();
         let names = [want.as_ptr()];
         let ci = vk::InstanceCreateInfo::default().enabled_layer_names(&names);

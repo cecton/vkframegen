@@ -45,19 +45,19 @@ use std::ffi::CString;
 use std::sync::Arc;
 
 use ash::vk;
-use vkframegen_x2::fgi::core::buffer::Buffer;
-use vkframegen_x2::fgi::core::commandbuffer::CommandBuffer;
-use vkframegen_x2::fgi::core::commandpool::CommandPool;
-use vkframegen_x2::fgi::core::descriptorpool::DescriptorPool;
-use vkframegen_x2::fgi::core::descriptorset::DescriptorSet;
-use vkframegen_x2::fgi::core::fence::Fence;
-use vkframegen_x2::fgi::core::image::Image;
-use vkframegen_x2::fgi::core::pipeline::Pipeline;
-use vkframegen_x2::fgi::core::sampler::Sampler;
-use vkframegen_x2::fgi::core::shadermodule::ShaderModule;
-use vkframegen_x2::fgi::device::Device;
-use vkframegen_x2::fgi::forward::{Posts, proc_of};
-use vkframegen_x2::fgi::instance::Instance;
+use vkframegen::fgi::core::buffer::Buffer;
+use vkframegen::fgi::core::commandbuffer::CommandBuffer;
+use vkframegen::fgi::core::commandpool::CommandPool;
+use vkframegen::fgi::core::descriptorpool::DescriptorPool;
+use vkframegen::fgi::core::descriptorset::DescriptorSet;
+use vkframegen::fgi::core::fence::Fence;
+use vkframegen::fgi::core::image::Image;
+use vkframegen::fgi::core::pipeline::Pipeline;
+use vkframegen::fgi::core::sampler::Sampler;
+use vkframegen::fgi::core::shadermodule::ShaderModule;
+use vkframegen::fgi::device::Device;
+use vkframegen::fgi::forward::{Posts, proc_of};
+use vkframegen::fgi::instance::Instance;
 
 #[path = "common/shader_cases.rs"]
 mod cases;
