@@ -48,7 +48,6 @@ pub(crate) fn generate_shader_table() -> &'static [(usize, vk::DescriptorType)] 
 impl Generate {
     /// The generate pass writing into `out_imgs`, one per generated frame,
     /// of the input's extent and usable as storage images.
-    #[allow(clippy::too_many_arguments)]
     pub fn with_outputs(
         vk: &EngineCtx<'_>,
         in_img1: Image,

@@ -254,9 +254,11 @@ impl Lsfg {
 impl Context {
     /// Port of the v3.1p `Context` ctor verbatim:
     /// import inImg_0/inImg_1 (fd images, STORAGE|SAMPLED, COLOR aspect),
-    /// size the 8 render-data slots for `generationCount`, then build the
-    /// shader chain `ctx.model` selects: for `Lsfg` mipmaps -> alpha -> beta
-    /// -> gamma/delta -> generate in the exact C++ creation order.
+    /// size the 8 render-data slots for `generationCount`, import the
+    /// generated frames' images (`output_images`, created before the chain's
+    /// passes), then build the shader chain `ctx.model` selects: for `Lsfg`
+    /// mipmaps -> alpha -> beta -> gamma/delta -> generate in the exact C++
+    /// creation order.
     pub(crate) fn new(
         ctx: &EngineCtx<'_>,
         in0: Option<OwnedFd>,
