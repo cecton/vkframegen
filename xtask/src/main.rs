@@ -16,7 +16,11 @@ tasks:
   transpile          regenerate shaders/fgi/src/<name>.rs from tests/fixtures/shaders
   extract [--dll PATH] [--check]
                      regenerate tests/fixtures/shaders from Lossless.dll (found under the
-                     Steam libraries unless --dll names it); --check fails if they differ";
+                     Steam libraries unless --dll names it); --check fails if they differ
+  eval [--root DIR] [--windows N] [--models lsfg,tiny] [--multipliers 2,3,4]
+       [--flow-scales 1.0,0.5] [--frames N] [--out FILE] [--baseline FILE]
+                     score the models on the held-out windows of train/dataset.py and time
+                     them (`cargo xtask eval --help` has the details)";
 
 /// Where the built modules are written and loaded from, relative to the
 /// workspace root.
@@ -37,6 +41,7 @@ fn main() -> ExitCode {
             transpile::transpile(&root, &root.join(FIXTURES), &root.join("shaders/fgi/src"))
         }
         Some("extract") => extract_args(&args[1..]),
+        Some("eval") => eval(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;
@@ -70,6 +75,32 @@ fn extract_args(args: &[String]) -> Result<(), String> {
         }
     }
     extract::extract(&root, &root.join(FIXTURES), dll, check)
+}
+
+/// Run `examples/eval.rs` (the engine on the held-out windows) with `args`.
+/// It is an example of the layer's crate because it drives the engine's own
+/// passes; this only builds it in release mode and passes the arguments on.
+fn eval(args: &[String]) -> Result<(), String> {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = std::process::Command::new(cargo)
+        .current_dir(root())
+        .args([
+            "run",
+            "--release",
+            "--package",
+            "vkframegen",
+            "--example",
+            "eval",
+            "--",
+        ])
+        .args(args)
+        .status()
+        .map_err(|e| format!("cargo run: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("eval failed ({status})"))
+    }
 }
 
 fn root() -> PathBuf {

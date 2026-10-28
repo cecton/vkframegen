@@ -287,6 +287,12 @@ There is no CI; checks run locally (details in AGENTS.md):
   against its reference blob), `tiny_parity` (the `tiny` chain against
   PyTorch, x4 over two real frames), `engine_throughput` (frame-time ceiling).
 - `cargo bench`: engine, present path (paced and unpaced) and hook helpers.
+- `cargo xtask eval` (`examples/eval.rs`): the quality (PSNR to the recorded
+  frames of the held-out windows, next to repeat-previous and blend
+  baselines) and speed of `lsfg` (at each flow scale) and `tiny` at
+  multipliers 2 to 4, through the engine's chains; JSON output and a
+  comparison with an earlier run. It needs a device and the dataset of
+  `train/dataset.py`.
 - Real-device verification is manual by the user: run a Vulkan app
   (e.g. vkcube) with `VK_INSTANCE_LAYERS=VK_LAYER_vkframegen` and confirm
   the multiplied frame rate, then with `VKFRAMEGEN_DISABLE=1` added, then

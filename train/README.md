@@ -39,7 +39,7 @@ blend.
 |---|---|
 | Parameters | 46,936 |
 | Cost at 1080p | 0.045 G multiply-adds per real frame (the encoder), 0.36 G per generated frame |
-| Engine time | x2: ~416 µs per real frame on an RX 6900 XT (LSFG: ~425 µs); x4: ~1.06 ms (LSFG: ~0.94 ms) |
+| Engine time | GPU time per real frame on an RX 6900 XT, generated frames included (`cargo xtask eval`): x2 348 µs, x3 664 µs, x4 992 µs (LSFG: 404, 711, 1004 µs; at flow scale 0.5: 290, 533, 760 µs) |
 | Output | the frame at any time between two real frames (every multiplier) |
 | Training data | 345 windows of five consecutive frames from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8) |
 | Teacher | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training |
@@ -51,20 +51,34 @@ and 4 apart with the three between (x4 at 30 fps). Training draws the x2 case
 40% of the time, as x2 is the default.
 
 Quality on 57 held-out windows of the same recording (minutes 10 to 11.7),
-PSNR to the real frame, rows 48 to 1072 (the recording's performance overlay
-strip is left out):
+PSNR in dB to the real frame, rows 48 to 1072 (the recording's performance
+overlay strip is left out). `tiny` and the LSFG shaders are scored through the
+engine at 1080p by `cargo xtask eval`, RIFE 4.6 in PyTorch by `teacher.py`:
 
-| case | blend of the two frames | `tiny` | RIFE 4.6 |
-|---|---|---|---|
-| x2, t = 1/2 | 26.67 dB | 28.76 dB | 30.64 dB |
-| x3, t = 1/3 | 25.78 dB | 27.19 dB | 28.94 dB |
-| x3, t = 2/3 | 25.95 dB | 27.63 dB | 29.16 dB |
-| x4, t = 1/4 | 25.45 dB | 26.55 dB | 27.82 dB |
-| x4, t = 1/2 | 24.84 dB | 26.27 dB | 27.61 dB |
-| x4, t = 3/4 | 25.88 dB | 27.02 dB | 28.34 dB |
+| case | repeat previous | blend | `tiny` | LSFG | LSFG, flow scale 0.5 | RIFE 4.6 |
+|---|---|---|---|---|---|---|
+| x2, t = 1/2 | 24.49 | 26.67 | 28.77 | 30.14 | 29.22 | 30.64 |
+| x3, t = 1/3 | 24.49 | 25.78 | 27.20 | 28.85 | 28.15 | 28.94 |
+| x3, t = 2/3 | 22.70 | 25.95 | 27.64 | 29.10 | 28.33 | 29.16 |
+| x4, t = 1/4 | 24.49 | 25.45 | 26.55 | 28.02 | 27.59 | 27.82 |
+| x4, t = 1/2 | 22.70 | 24.84 | 26.28 | 27.38 | 26.82 | 27.61 |
+| x4, t = 3/4 | 21.82 | 25.88 | 27.02 | 28.40 | 27.89 | 28.34 |
 
-The blend is `(1 - t)` of the previous frame plus `t` of the next. RIFE 4.6 does about 240 times the multiply-adds of a generated frame (87.6 G
-against 0.36 G at 1080p) and takes ~16 ms per frame in ncnn's Vulkan path.
+The blend is `(1 - t)` of the previous frame plus `t` of the next. RIFE 4.6
+does about 240 times the multiply-adds of a generated frame (87.6 G against
+0.36 G at 1080p) and takes ~16 ms per frame in ncnn's Vulkan path. The
+engine's `tiny` scores within 0.01 dB of the PyTorch model in every case, so
+the PyTorch numbers of training (`models/result.json`) hold at 1080p.
+
+**LSFG is clearly ahead on quality**: 1.1 to 1.7 dB above `tiny` at full flow
+scale, and within 0.5 dB of RIFE 4.6 at x2 and within 0.25 dB at x3 and x4
+(ahead of it at x4's t = 1/4 and 3/4). `tiny` is a little faster than LSFG at
+full flow scale, but LSFG at flow scale 0.5 is both faster than `tiny` and
+0.45 to 1.05 dB better. So on this recording `tiny` is not a better choice
+than LSFG; what it offers is that it needs no `Lossless.dll` and that its
+training is open. The scores are of one game, the one `tiny` was trained on
+and LSFG was not.
+
 The previous `tiny`, without encoder or timestep (x2 only, 30 minutes of
 training on triplets), scored 28.73 dB at x2 and 26.24 dB at x4's t = 1/2 on
 these windows: the encoder brings no measurable quality at x2 on this data;
@@ -78,7 +92,8 @@ Known limits:
   higher.
 - Trained at sizes that are multiples of 64. At other sizes (1080p) the engine
   rounds the pyramid up and pads with zeros at the bottom edge, where PyTorch
-  pads by repeating the last row. The parity test only covers a 384×256 crop.
+  pads by repeating the last row. The parity test only covers a 384×256 crop,
+  but `cargo xtask eval` shows the difference does not matter on 1080p frames.
 
 ## Setup
 
@@ -149,6 +164,7 @@ python export.py models/tiny.pt   # shaders/fgi/src/tiny_weights.rs
 python fixture.py                 # tests/data/tiny/
 cd .. && cargo xtask shaders && cargo test --release --lib \
     && VKFRAMEGEN_REQUIRE_GPU=1 cargo test --release --test tiny_parity
+cargo xtask eval --out eval.json   # quality and speed of the models, through the engine
 ```
 
 - `dataset.py` takes training windows from 30 to 590 s and test windows

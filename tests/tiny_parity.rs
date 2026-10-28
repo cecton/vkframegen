@@ -21,30 +21,25 @@
 //!
 //! It needs a Vulkan device and skips itself without one.
 
-use std::sync::Arc;
-
 use ash::vk;
 use vkframegen::fgi::Model;
 use vkframegen::fgi::core::buffer::Buffer;
 use vkframegen::fgi::core::commandbuffer::CommandBuffer;
-use vkframegen::fgi::core::commandpool::CommandPool;
-use vkframegen::fgi::core::descriptorpool::DescriptorPool;
-use vkframegen::fgi::core::fence::Fence;
 use vkframegen::fgi::core::image::Image;
-use vkframegen::fgi::device::Device;
-use vkframegen::fgi::forward::{Posts, proc_of};
-use vkframegen::fgi::instance::Instance;
 use vkframegen::fgi::pass::EngineCtx;
 use vkframegen::fgi::pass::tiny::Tiny;
 use vkframegen::fgi::pool::resource::ResourcePool;
 use vkframegen::fgi::pool::shader::ShaderPool;
 
+#[path = "common/gpu.rs"]
+mod gpu;
 #[path = "common/require_gpu.rs"]
 mod require_gpu;
 
+use gpu::{Gpu, download, image, read_back, rgba, submit_and_wait, upload};
+
 const WIDTH: u32 = 384;
 const HEIGHT: u32 = 256;
-const FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/tiny");
 
 /// Generated frames per real frame: x4, at times 1/4, 1/2 and 3/4.
@@ -65,43 +60,10 @@ const TAIL_STEPS: u8 = 4;
 /// real frame.
 const PSNR_SLACK_DB: f64 = 0.1;
 
-/// Pools, device and loader, in drop order (see `shader_parity`'s `Gpu`).
-struct Gpu {
-    command_pool: CommandPool,
-    descriptor_pool: DescriptorPool,
-    device: Device,
-    _entry: ash::Entry,
-}
-
-impl Gpu {
-    fn open() -> Option<Self> {
-        let entry = unsafe { ash::Entry::load() }.ok()?;
-        let instance = Instance::new(entry.static_fn().get_instance_proc_addr).ok()?;
-        // the bench sentinel: "first usable device", no UUID match
-        let device = Device::new(instance, 0x1463_ABAC).ok()?;
-        let command_pool = CommandPool::new(&device).ok()?;
-        let descriptor_pool = DescriptorPool::new(&device).ok()?;
-        Some(Self {
-            command_pool,
-            descriptor_pool,
-            device,
-            _entry: entry,
-        })
-    }
-
-    fn posts(&self) -> &Arc<Posts> {
-        self.device.posts()
-    }
-
-    fn proc<T: Copy>(&self, name: &std::ffi::CStr) -> T {
-        let gdpa = self
-            .device
-            .instance()
-            .get_device_proc_addr_pfn()
-            .expect("vkGetDeviceProcAddr");
-        // invariant: `name` names a command whose prototype is exactly `T`
-        proc_of(unsafe { gdpa(self.device.handle(), name.as_ptr()) })
-            .unwrap_or_else(|| panic!("{} missing", name.to_string_lossy()))
+fn extent() -> vk::Extent2D {
+    vk::Extent2D {
+        width: WIDTH,
+        height: HEIGHT,
     }
 }
 
@@ -110,181 +72,6 @@ fn read(name: &str) -> Vec<u8> {
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
     assert_eq!(data.len(), (WIDTH * HEIGHT * 3) as usize, "{path}: size");
     data
-}
-
-fn rgba(rgb: &[u8]) -> Vec<u8> {
-    rgb.chunks(3)
-        .flat_map(|p| [p[0], p[1], p[2], 255])
-        .collect()
-}
-
-fn image(gpu: &Gpu, usage: vk::ImageUsageFlags) -> Image {
-    Image::new(
-        &gpu.device,
-        vk::Extent2D {
-            width: WIDTH,
-            height: HEIGHT,
-        },
-        FORMAT,
-        usage | vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED,
-        vk::ImageAspectFlags::COLOR,
-    )
-    .expect("image")
-}
-
-fn barrier(gpu: &Gpu, cmd: &CommandBuffer, barrier: vk::ImageMemoryBarrier2<'_>) {
-    let info = vk::DependencyInfo {
-        image_memory_barrier_count: 1,
-        p_image_memory_barriers: &barrier,
-        ..Default::default()
-    };
-    // invariant: fn pointer from the device table; `barrier` and `info`
-    // outlive the call, and the buffer is recording
-    unsafe {
-        (gpu.posts()
-            .cmd_pipeline_barrier2
-            .expect("vkCmdPipelineBarrier2"))(cmd.handle(), &info)
-    };
-}
-
-fn range() -> vk::ImageSubresourceRange {
-    vk::ImageSubresourceRange {
-        aspect_mask: vk::ImageAspectFlags::COLOR,
-        level_count: 1,
-        layer_count: 1,
-        ..Default::default()
-    }
-}
-
-fn region() -> vk::BufferImageCopy {
-    vk::BufferImageCopy {
-        image_subresource: vk::ImageSubresourceLayers {
-            aspect_mask: vk::ImageAspectFlags::COLOR,
-            mip_level: 0,
-            base_array_layer: 0,
-            layer_count: 1,
-        },
-        image_extent: vk::Extent3D {
-            width: WIDTH,
-            height: HEIGHT,
-            depth: 1,
-        },
-        ..Default::default()
-    }
-}
-
-/// Record the upload of `data` into `image`, left in GENERAL and visible to
-/// compute reads.
-fn upload(gpu: &Gpu, cmd: &CommandBuffer, image: &Image, data: &[u8]) -> Buffer {
-    let staging =
-        Buffer::new(&gpu.device, data, vk::BufferUsageFlags::TRANSFER_SRC).expect("staging");
-    barrier(
-        gpu,
-        cmd,
-        vk::ImageMemoryBarrier2 {
-            src_stage_mask: vk::PipelineStageFlags2::ALL_COMMANDS,
-            dst_stage_mask: vk::PipelineStageFlags2::COPY,
-            dst_access_mask: vk::AccessFlags2::TRANSFER_WRITE,
-            old_layout: vk::ImageLayout::UNDEFINED,
-            new_layout: vk::ImageLayout::GENERAL,
-            image: image.get_handle(),
-            subresource_range: range(),
-            ..Default::default()
-        },
-    );
-    let copy: vk::PFN_vkCmdCopyBufferToImage = gpu.proc(c"vkCmdCopyBufferToImage");
-    // invariant: device fn pointer; staging holds exactly the image's texels
-    unsafe {
-        copy(
-            cmd.handle(),
-            staging.handle(),
-            image.get_handle(),
-            vk::ImageLayout::GENERAL,
-            1,
-            &region(),
-        )
-    };
-    barrier(
-        gpu,
-        cmd,
-        vk::ImageMemoryBarrier2 {
-            src_stage_mask: vk::PipelineStageFlags2::COPY,
-            src_access_mask: vk::AccessFlags2::TRANSFER_WRITE,
-            dst_stage_mask: vk::PipelineStageFlags2::COMPUTE_SHADER,
-            dst_access_mask: vk::AccessFlags2::SHADER_READ,
-            old_layout: vk::ImageLayout::GENERAL,
-            new_layout: vk::ImageLayout::GENERAL,
-            image: image.get_handle(),
-            subresource_range: range(),
-            ..Default::default()
-        },
-    );
-    image.set_layout(vk::ImageLayout::GENERAL);
-    staging
-}
-
-/// Record the copy of `image` (written by compute) into a host buffer.
-fn download(gpu: &Gpu, cmd: &CommandBuffer, image: &Image) -> Buffer {
-    let staging = Buffer::new(
-        &gpu.device,
-        &vec![0u8; (WIDTH * HEIGHT * 4) as usize],
-        vk::BufferUsageFlags::TRANSFER_DST,
-    )
-    .expect("readback buffer");
-    barrier(
-        gpu,
-        cmd,
-        vk::ImageMemoryBarrier2 {
-            src_stage_mask: vk::PipelineStageFlags2::COMPUTE_SHADER,
-            src_access_mask: vk::AccessFlags2::SHADER_WRITE,
-            dst_stage_mask: vk::PipelineStageFlags2::COPY,
-            dst_access_mask: vk::AccessFlags2::TRANSFER_READ,
-            old_layout: vk::ImageLayout::GENERAL,
-            new_layout: vk::ImageLayout::GENERAL,
-            image: image.get_handle(),
-            subresource_range: range(),
-            ..Default::default()
-        },
-    );
-    let copy: vk::PFN_vkCmdCopyImageToBuffer = gpu.proc(c"vkCmdCopyImageToBuffer");
-    // invariant: device fn pointer; the buffer holds the whole image
-    unsafe {
-        copy(
-            cmd.handle(),
-            image.get_handle(),
-            vk::ImageLayout::GENERAL,
-            staging.handle(),
-            1,
-            &region(),
-        )
-    };
-    staging
-}
-
-fn read_back(gpu: &Gpu, buffer: &Buffer) -> Vec<u8> {
-    let posts = gpu.posts();
-    let (map, unmap) = (
-        posts.map_memory.expect("vkMapMemory"),
-        posts.unmap_memory.expect("vkUnmapMemory"),
-    );
-    let size = buffer.get_size();
-    let mut dst: *mut u8 = std::ptr::null_mut();
-    // invariant: the buffer is HOST_VISIBLE|HOST_COHERENT, its copy has
-    // completed, and it stays mapped only for the copy out
-    unsafe {
-        let res = map(
-            gpu.device.handle(),
-            buffer.get_memory(),
-            0,
-            size as u64,
-            vk::MemoryMapFlags::empty(),
-            (&mut dst as *mut *mut u8).cast(),
-        );
-        assert_eq!(res, vk::Result::SUCCESS, "map readback buffer");
-        let data = std::slice::from_raw_parts(dst, size).to_vec();
-        unmap(gpu.device.handle(), buffer.get_memory());
-        data
-    }
 }
 
 fn psnr(rgb: &[u8], real: &[u8]) -> f64 {
@@ -319,20 +106,7 @@ fn run(
         readbacks.push(download(gpu, &cmd, out));
     }
     cmd.end().expect("end");
-    let fence = Fence::new(&gpu.device).expect("fence");
-    cmd.submit(
-        gpu.device.get_compute_queue(),
-        Some(&fence),
-        &[],
-        None,
-        &[],
-        None,
-    )
-    .expect("submit");
-    assert!(
-        fence.wait(&gpu.device, u64::MAX).expect("wait"),
-        "GPU did not finish"
-    );
+    submit_and_wait(gpu, &mut cmd);
     readbacks
         .iter()
         .map(|b| {
@@ -403,10 +177,10 @@ fn engine_matches_pytorch() {
     };
     // frame 0 reads `in_img_0` as the next frame and `in_img_1` as the
     // previous one, like the engine; frame 1 reads them the other way round
-    let in_0 = image(&gpu, vk::ImageUsageFlags::TRANSFER_DST);
-    let in_1 = image(&gpu, vk::ImageUsageFlags::TRANSFER_DST);
+    let in_0 = image(&gpu, extent(), vk::ImageUsageFlags::TRANSFER_DST);
+    let in_1 = image(&gpu, extent(), vk::ImageUsageFlags::TRANSFER_DST);
     let outs: Vec<Image> = (0..GENERATED)
-        .map(|_| image(&gpu, vk::ImageUsageFlags::TRANSFER_SRC))
+        .map(|_| image(&gpu, extent(), vk::ImageUsageFlags::TRANSFER_SRC))
         .collect();
     let tiny = Tiny::with_outputs(&ctx, &in_0, &in_1, outs.clone()).expect("chain");
 

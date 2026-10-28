@@ -1764,6 +1764,7 @@ dependencies = [
  "ash",
  "criterion",
  "libc",
+ "serde_json",
 ]
 
 [[package]]
