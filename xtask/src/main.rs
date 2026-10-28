@@ -82,8 +82,9 @@ fn extract_args(args: &[String]) -> Result<(), String> {
 /// passes; this only builds it in release mode and passes the arguments on.
 fn eval(args: &[String]) -> Result<(), String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    // no `current_dir`: the arguments are paths relative to the caller's
+    // directory, and cargo finds the workspace from any directory inside it
     let status = std::process::Command::new(cargo)
-        .current_dir(root())
         .args([
             "run",
             "--release",

@@ -106,10 +106,27 @@ impl Windows {
                  rebuild the dataset with train/dataset.py"
             ));
         }
+        let count = shape[0];
+        if count == 0 {
+            return Err(format!("{path}: no windows"));
+        }
+        let data_offset = 10 + len as u64;
+        let frame_bytes = u64::from(WIDTH * HEIGHT * 3);
+        let want = (count as u64)
+            .checked_mul(SPAN as u64 * frame_bytes)
+            .and_then(|n| n.checked_add(data_offset))
+            .ok_or_else(|| format!("{path}: shape {shape:?} is too large"))?;
+        let size = file.metadata().map_err(|e| format!("{path}: {e}"))?.len();
+        if size != want {
+            return Err(format!(
+                "{path}: {size} bytes, want {want} for {count} windows (truncated?); \
+                 rebuild the dataset with train/dataset.py"
+            ));
+        }
         Ok(Self {
             file,
-            count: shape[0],
-            data_offset: 10 + len as u64,
+            count,
+            data_offset,
         })
     }
 
