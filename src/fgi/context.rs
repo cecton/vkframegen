@@ -74,7 +74,7 @@ struct RenderData {
 }
 
 /// The reference layer's shader chain, in the C++ member order.
-struct Lsfg {
+pub struct Lsfg {
     mipmaps: Mipmaps,
     alpha: [Alpha; 7],
     beta: Beta,
@@ -85,9 +85,61 @@ struct Lsfg {
 
 /// The passes a context runs: once per real frame (`cmdBuffer1`), then once
 /// per generated frame (`cmdBuffers2`).
-enum Chain {
+pub enum Chain {
     Lsfg(Box<Lsfg>),
     Tiny(Box<Tiny>),
+}
+
+impl Chain {
+    /// The chain `ctx.model` selects, writing into `out_imgs` (one per
+    /// generated frame, of the frames' extent, usable as storage images).
+    /// For harnesses that drive the passes themselves and read the outputs
+    /// back; contexts build theirs from the layer's fds.
+    pub fn with_outputs(
+        ctx: &EngineCtx<'_>,
+        in_img_0: &Image,
+        in_img_1: &Image,
+        out_imgs: Vec<Image>,
+    ) -> Result<Self> {
+        Ok(match ctx.model {
+            Model::Lsfg => Chain::Lsfg(Box::new(Lsfg::with_outputs(
+                ctx, in_img_0, in_img_1, out_imgs,
+            )?)),
+            Model::Tiny => Chain::Tiny(Box::new(Tiny::with_outputs(
+                ctx, in_img_0, in_img_1, out_imgs,
+            )?)),
+        })
+    }
+
+    /// The passes of one real frame (`cmdBuffer1`).
+    pub fn dispatch_frame(&self, buf: &CommandBuffer, frame_idx: u64) -> Result<()> {
+        match self {
+            Chain::Lsfg(lsfg) => {
+                lsfg.mipmaps.dispatch(buf, frame_idx)?;
+                for i in 0..7 {
+                    lsfg.alpha[6 - i].dispatch(buf, frame_idx)?;
+                }
+                lsfg.beta.dispatch(buf, frame_idx)
+            }
+            Chain::Tiny(tiny) => tiny.dispatch_frame(buf, frame_idx),
+        }
+    }
+
+    /// The passes of generated frame `pass` (`cmdBuffers2`).
+    pub fn dispatch_pass(&self, buf: &CommandBuffer, frame_idx: u64, pass: u64) -> Result<()> {
+        match self {
+            Chain::Lsfg(lsfg) => {
+                for i in 0..7 {
+                    lsfg.gamma[i].dispatch(buf, frame_idx, pass)?;
+                    if i >= 4 {
+                        lsfg.delta[i - 4].dispatch(buf, frame_idx, pass)?;
+                    }
+                }
+                lsfg.generate.dispatch(buf, frame_idx, pass)
+            }
+            Chain::Tiny(tiny) => tiny.dispatch_pass(buf, frame_idx, pass),
+        }
+    }
 }
 
 #[allow(dead_code)] // in_img_0/1: ownership mirrors the C++ struct (inImg_0 is "next" when fc % 2 == 0; the imported handles must survive for the pipeline's sampled reads)
@@ -99,14 +151,48 @@ pub struct Context {
     chain: Chain,
 }
 
+/// The generated frames' images, one per generation index: imported from
+/// `fds`, or plain allocations when there are none (headless engine use).
+/// Fds not yet imported close when `fds` drops.
+fn output_images(
+    ctx: &EngineCtx<'_>,
+    extent: vk::Extent2D,
+    format: vk::Format,
+    fds: Vec<OwnedFd>,
+) -> Result<Vec<Image>> {
+    let headless = fds.is_empty();
+    let mut fds = fds.into_iter();
+    (0..ctx.generation_count)
+        .map(|i| {
+            let fd = if headless {
+                None
+            } else {
+                Some(fds.next().ok_or_else(|| {
+                    VulkanError::new(
+                        vk::Result::ERROR_INITIALIZATION_FAILED,
+                        format!("fd missing for generation index {i}"),
+                    )
+                })?)
+            };
+            Image::from_fd(
+                &ctx.device,
+                extent,
+                format,
+                vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED,
+                vk::ImageAspectFlags::COLOR,
+                fd,
+            )
+        })
+        .collect()
+}
+
 impl Lsfg {
     /// The shader chains, in the exact C++ creation order.
-    fn new(
+    fn with_outputs(
         ctx: &EngineCtx<'_>,
         in_img_0: &Image,
         in_img_1: &Image,
-        out_n: Vec<OwnedFd>,
-        format: vk::Format,
+        out_imgs: Vec<Image>,
     ) -> Result<Self> {
         let mipmaps = Mipmaps::new(ctx, in_img_0.clone(), in_img_1.clone())?;
         let mut alpha_vec: Vec<Alpha> = Vec::with_capacity(7);
@@ -135,15 +221,14 @@ impl Lsfg {
                 (i != 4).then(|| delta_vec[i - 5].get_out_images().1.clone()),
             )?);
         }
-        let generate = Generate::new(
+        let generate = Generate::with_outputs(
             ctx,
             in_img_0.clone(),
             in_img_1.clone(),
             gamma_vec[6].get_out_image().clone(),
             delta_vec[2].get_out_images().0.clone(),
             delta_vec[2].get_out_images().1.clone(),
-            out_n,
-            format,
+            out_imgs,
         )?;
 
         Ok(Self {
@@ -236,14 +321,8 @@ impl Context {
             .ok()
             .ok_or_else(|| unknown("render data slots"))?;
 
-        let chain = match ctx.model {
-            Model::Lsfg => Chain::Lsfg(Box::new(Lsfg::new(
-                ctx, &in_img_0, &in_img_1, out_n, format,
-            )?)),
-            Model::Tiny => Chain::Tiny(Box::new(Tiny::new(
-                ctx, &in_img_0, &in_img_1, out_n, format,
-            )?)),
-        };
+        let out_imgs = output_images(ctx, extent, format, out_n)?;
+        let chain = Chain::with_outputs(ctx, &in_img_0, &in_img_1, out_imgs)?;
 
         crate::log_debug!("fgi: context ctor complete (shader chain wired)");
 
@@ -301,16 +380,7 @@ impl Context {
         let mut cmd1 = CommandBuffer::new(&ctx.device, &ctx.command_pool)?;
         cmd1.begin()?;
 
-        match &self.chain {
-            Chain::Lsfg(lsfg) => {
-                lsfg.mipmaps.dispatch(&cmd1, frame_idx)?;
-                for i in 0..7 {
-                    lsfg.alpha[6 - i].dispatch(&cmd1, frame_idx)?;
-                }
-                lsfg.beta.dispatch(&cmd1, frame_idx)?;
-            }
-            Chain::Tiny(tiny) => tiny.dispatch_frame(&cmd1, frame_idx)?,
-        }
+        self.chain.dispatch_frame(&cmd1, frame_idx)?;
 
         cmd1.end()?;
         let waits: Vec<&Semaphore> = if has_in {
@@ -352,18 +422,7 @@ impl Context {
             let mut buf2 = CommandBuffer::new(&ctx.device, &ctx.command_pool)?;
             buf2.begin()?;
 
-            match &self.chain {
-                Chain::Lsfg(lsfg) => {
-                    for i in 0..7 {
-                        lsfg.gamma[i].dispatch(&buf2, frame_idx, pass as u64)?;
-                        if i >= 4 {
-                            lsfg.delta[i - 4].dispatch(&buf2, frame_idx, pass as u64)?;
-                        }
-                    }
-                    lsfg.generate.dispatch(&buf2, frame_idx, pass as u64)?;
-                }
-                Chain::Tiny(tiny) => tiny.dispatch_pass(&buf2, frame_idx, pass as u64)?,
-            }
+            self.chain.dispatch_pass(&buf2, frame_idx, pass as u64)?;
 
             buf2.end()?;
             let signals: Vec<&Semaphore> = if has_in {

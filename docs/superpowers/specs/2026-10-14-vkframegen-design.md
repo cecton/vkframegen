@@ -155,7 +155,10 @@ Per real frame a context records one command buffer of per-frame passes
 (`lsfg`: mipmaps, alpha, beta; `tiny`: the new frame's features), then one
 command buffer per generated frame `i` at timestamp `(i+1)/N` (`lsfg`: gamma,
 delta, generate; `tiny`: the four blocks and the blend), each signalling its
-own output semaphore. Eight render-data slots keep frames in flight.
+own output semaphore. Eight render-data slots keep frames in flight. The
+passes of a model are one `Chain` (`fgi::context::Chain`: `with_outputs`,
+`dispatch_frame`, `dispatch_pass`), the type contexts hold; a harness that
+reads the generated frames back builds the same chain on a device of its own.
 
 Input/output images are created as external-memory (opaque FD) images; the
 layer copies game frames into imported inputs and exported outputs into

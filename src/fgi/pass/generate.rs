@@ -1,5 +1,3 @@
-use std::os::fd::OwnedFd;
-
 use ash::vk;
 
 use crate::fgi::core::buffer::Buffer;
@@ -48,17 +46,28 @@ pub(crate) fn generate_shader_table() -> &'static [(usize, vk::DescriptorType)] 
 }
 
 impl Generate {
+    /// The generate pass writing into `out_imgs`, one per generated frame,
+    /// of the input's extent and usable as storage images.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub fn with_outputs(
         vk: &EngineCtx<'_>,
         in_img1: Image,
         in_img2: Image,
         in_img3: Image,
         in_img4: Image,
         in_img5: Image,
-        fds: Vec<OwnedFd>,
-        format: vk::Format,
+        out_imgs: Vec<Image>,
     ) -> Result<Self> {
+        if out_imgs.len() != vk.generation_count as usize {
+            return Err(crate::fgi::error::VulkanError::new(
+                vk::Result::ERROR_INITIALIZATION_FAILED,
+                format!(
+                    "{} output images for {} generated frames",
+                    out_imgs.len(),
+                    vk.generation_count
+                ),
+            ));
+        }
         let device = &vk.device;
 
         let shader_module = vk
@@ -78,33 +87,6 @@ impl Generate {
             false,
         )?;
         let samplers = [sampler0, sampler1];
-
-        let extent = in_img1.get_extent();
-        let mut out_imgs = Vec::with_capacity(vk.generation_count as usize);
-        // no fds selects plain allocation for every output; otherwise one fd
-        // per generation index. Fds not yet imported close when `fds` drops.
-        let headless = fds.is_empty();
-        let mut fds = fds.into_iter();
-        for i in 0..vk.generation_count {
-            let fd = if headless {
-                None
-            } else {
-                Some(fds.next().ok_or_else(|| {
-                    crate::fgi::error::VulkanError::new(
-                        vk::Result::ERROR_INITIALIZATION_FAILED,
-                        format!("fd missing for generation index {i}"),
-                    )
-                })?)
-            };
-            out_imgs.push(Image::from_fd(
-                device,
-                extent,
-                format,
-                vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED,
-                vk::ImageAspectFlags::COLOR,
-                fd,
-            )?);
-        }
 
         let mut passes = Vec::with_capacity(vk.generation_count as usize);
         for i in 0..vk.generation_count {

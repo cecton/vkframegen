@@ -12,8 +12,6 @@
 //! (`dispatch_pass`, one command buffer per pass), so it supports every
 //! multiplier.
 
-use std::os::fd::OwnedFd;
-
 use ash::vk;
 
 use crate::fgi::core::buffer::Buffer;
@@ -276,42 +274,6 @@ pub struct Tiny {
 }
 
 impl Tiny {
-    /// The chain writing into the generated frames imported from `fds` (no
-    /// fds: plain allocations, for headless engine use).
-    pub fn new(
-        vk: &EngineCtx<'_>,
-        in_img_0: &Image,
-        in_img_1: &Image,
-        fds: Vec<OwnedFd>,
-        format: vk::Format,
-    ) -> Result<Self> {
-        let extent = in_img_0.get_extent();
-        let headless = fds.is_empty();
-        let mut fds = fds.into_iter();
-        let mut out_imgs = Vec::with_capacity(vk.generation_count as usize);
-        for i in 0..vk.generation_count {
-            let fd = if headless {
-                None
-            } else {
-                Some(fds.next().ok_or_else(|| {
-                    VulkanError::new(
-                        vk::Result::ERROR_INITIALIZATION_FAILED,
-                        format!("fd missing for generation index {i}"),
-                    )
-                })?)
-            };
-            out_imgs.push(Image::from_fd(
-                &vk.device,
-                extent,
-                format,
-                vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED,
-                vk::ImageAspectFlags::COLOR,
-                fd,
-            )?);
-        }
-        Self::with_outputs(vk, in_img_0, in_img_1, out_imgs)
-    }
-
     /// The chain writing into `out_imgs`, one per generated frame, of the
     /// frames' extent and usable as storage images.
     pub fn with_outputs(
