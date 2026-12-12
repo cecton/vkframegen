@@ -35,15 +35,15 @@ blend.
 
 ## Model card
 
-| | |
-|---|---|
-| Parameters | 46,936 |
-| Cost at 1080p | 0.045 G multiply-adds per real frame (the encoder), 0.36 G per generated frame |
-| Engine time | GPU time per real frame on an RX 6900 XT, generated frames included (`cargo xtask eval`): x2 348 µs, x3 664 µs, x4 992 µs (LSFG: 404, 711, 1004 µs; at flow scale 0.5: 290, 533, 760 µs) |
-| Output | the frame at any time between two real frames (every multiplier) |
-| Training data | 345 windows of five consecutive frames from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8) |
-| Teacher | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training |
-| Training | 60 minutes on the RX 6900 XT, 92,679 steps (`models/result.json` has the log) |
+|               |                                                                                                                                                                                          |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Parameters    | 46,936                                                                                                                                                                                   |
+| Cost at 1080p | 0.045 G multiply-adds per real frame (the encoder), 0.36 G per generated frame                                                                                                           |
+| Engine time   | GPU time per real frame on an RX 6900 XT, generated frames included (`cargo xtask eval`): x2 348 µs, x3 664 µs, x4 992 µs (LSFG: 404, 711, 1004 µs; at flow scale 0.5: 290, 533, 760 µs) |
+| Output        | the frame at any time between two real frames (every multiplier)                                                                                                                         |
+| Training data | 345 windows of five consecutive frames from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8)                                                                                |
+| Teacher       | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training                                                                                                                |
+| Training      | 60 minutes on the RX 6900 XT, 92,679 steps (`models/result.json` has the log)                                                                                                            |
 
 Each window gives six training cases (`common.CASES`): the frames 2 apart with
 the one between (x2 at 60 fps), 3 apart with the two between (x3 at 40 fps),
@@ -55,14 +55,14 @@ PSNR in dB to the real frame, rows 48 to 1072 (the recording's performance
 overlay strip is left out). `tiny` and the LSFG shaders are scored through the
 engine at 1080p by `cargo xtask eval`, RIFE 4.6 in PyTorch by `teacher.py`:
 
-| case | repeat previous | blend | `tiny` | LSFG | LSFG, flow scale 0.5 | RIFE 4.6 |
-|---|---|---|---|---|---|---|
-| x2, t = 1/2 | 24.49 | 26.67 | 28.77 | 30.14 | 29.22 | 30.64 |
-| x3, t = 1/3 | 24.49 | 25.78 | 27.20 | 28.85 | 28.15 | 28.94 |
-| x3, t = 2/3 | 22.70 | 25.95 | 27.64 | 29.10 | 28.33 | 29.16 |
-| x4, t = 1/4 | 24.49 | 25.45 | 26.55 | 28.02 | 27.59 | 27.82 |
-| x4, t = 1/2 | 22.70 | 24.84 | 26.28 | 27.38 | 26.82 | 27.61 |
-| x4, t = 3/4 | 21.82 | 25.88 | 27.02 | 28.40 | 27.89 | 28.34 |
+| case        | repeat previous | blend | `tiny` | LSFG  | LSFG, flow scale 0.5 | RIFE 4.6 |
+| ----------- | --------------- | ----- | ------ | ----- | -------------------- | -------- |
+| x2, t = 1/2 | 24.49           | 26.67 | 28.77  | 30.14 | 29.22                | 30.64    |
+| x3, t = 1/3 | 24.49           | 25.78 | 27.20  | 28.85 | 28.15                | 28.94    |
+| x3, t = 2/3 | 22.70           | 25.95 | 27.64  | 29.10 | 28.33                | 29.16    |
+| x4, t = 1/4 | 24.49           | 25.45 | 26.55  | 28.02 | 27.59                | 27.82    |
+| x4, t = 1/2 | 22.70           | 24.84 | 26.28  | 27.38 | 26.82                | 27.61    |
+| x4, t = 3/4 | 21.82           | 25.88 | 27.02  | 28.40 | 27.89                | 28.34    |
 
 The blend is `(1 - t)` of the previous frame plus `t` of the next. RIFE 4.6
 does about 240 times the multiply-adds of a generated frame (87.6 G against
@@ -155,7 +155,9 @@ repository.
 ```sh
 cd train
 export VKFG_TRAIN_ROOT=~/Recordings/vkfg
-python dataset.py RECORDING.mp4   # data/{train,test}.npy, ~5 min
+export TMPDIR=...                 # a disk with room: ffmpeg, MIOpen and PyTorch write there
+python dataset.py --train REC.mp4 --train REC2.mp4:30-590 --test REC3.mp4 \
+    --train-windows 1500 --test-windows 150   # data/{train,test,index}.npy
 python teacher.py                 # data/train_teacher.npy, RIFE 4.6's targets per case
 python train.py NAME              # runs/NAME/{model.pt,result.json}, 60 min by default
 cp "$VKFG_TRAIN_ROOT/runs/NAME/model.pt" models/tiny.pt
@@ -167,10 +169,18 @@ cd .. && cargo xtask shaders && cargo test --release --lib \
 cargo xtask eval --out eval.json   # quality and speed of the models, through the engine
 ```
 
-- `dataset.py` takes training windows from 30 to 590 s and test windows
-  from 600 to 700 s by default (`--train`, `--test`). A window is kept only
-  when all four of its steps move, and the next one is taken at least 1.5 s
-  later.
+- `dataset.py` takes any number of `--train` and `--test` recordings, each
+  with an optional time range (`PATH:START-END`, in seconds; the whole
+  recording otherwise). A window is kept only when all four of its steps
+  move, and the next one is taken at least 1.5 s later. `--train-windows`
+  and `--test-windows` keep that many windows in all, evenly spaced among the moving windows
+  and shared between the recordings in proportion to their moving windows.
+  Hold out whole recordings (another session, another game) as the test set
+  to measure generalisation; to test on the same recording, give its test
+  range apart from its training one. `index.npy` and `recordings.json` say
+  which recording each window came from. A decode pass reads a recording
+  from its start to its last wanted frame, which takes about as long as
+  playing it at several times real speed.
 - `train.py` trains for `--seconds` of wall-clock time, so a faster GPU makes
   more steps in the same budget. `--levels`, `--chans`, `--nres` and `--feat` change
   the network's shape, but the shaders are written for the default one, and
