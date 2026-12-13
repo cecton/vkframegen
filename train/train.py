@@ -1,18 +1,18 @@
 """Train TinyIFNet on the dataset's windows for a fixed wall-clock budget:
 L1 to the real frame between the two given ones, plus distillation of RIFE
 4.6's motion fields and mask (teacher.py's cache). Writes
-{root}/runs/NAME/model.pt and result.json (shape, cost, steps, test PSNR of
-the x2 case every 1000 steps, and of every case at the end), which export.py
-reads.
+{root}/runs/NAME/model.pt and result.json (shape, cost, steps, learning rate,
+init, test PSNR of the x2 case every 1000 steps, and of every case at the
+end), which export.py reads.
 
 Batches of 8 random 512x512 crops, each from one case of `common.CASES`
 (the x2 case, spacing 2, with probability 0.4, the five others 0.12 each,
 since x2 is the default), flipped in time (t becomes 1 - t) and
-horizontally at random; AdamW, learning rate on a cosine from 3e-4 to 1e-5
-over the budget. The motion distillation weight fades from 0.01 to 0.001,
-so the teacher guides the start and the real frame decides the end.
+horizontally at random; AdamW, learning rate on a cosine from `--lr` (3e-4)
+to 1e-5 over the budget. The motion distillation weight fades from 0.01 to
+0.001, so the teacher guides the start and the real frame decides the end.
 
-usage: train.py [--root DIR] NAME [--seconds S] [--levels ...] [--chans ...] [--nres N] [--feat F]
+usage: train.py [--root DIR] NAME [--seconds S] [--lr LR] [--init MODEL.pt] [--levels ...] [--chans ...] [--nres N] [--feat F]
 """
 
 import argparse
@@ -35,6 +35,8 @@ def main():
     parser = root_arg(argparse.ArgumentParser())
     parser.add_argument("name")
     parser.add_argument("--seconds", type=float, default=3600)
+    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--init", help="a state_dict to start from instead of random weights")
     # the shape the shaders are written for (export.py checks it)
     parser.add_argument("--levels", type=int, nargs="+", default=[5, 4, 3, 2])
     parser.add_argument("--chans", type=int, nargs="+", default=[24, 24, 16, 16])
@@ -56,6 +58,8 @@ def main():
         raise SystemExit(f"{data}/train_teacher.npy is not complete (see {done}): rerun teacher.py")
 
     model = TinyIFNet(args.levels, args.chans, args.nres, args.feat).to(DEV)
+    if args.init:
+        model.load_state_dict(torch.load(args.init, map_location=DEV))
     frame = torch.rand(1, 3, 1088, 1920, device=DEV)
     macs_encoder = count_macs(model.encoder, frame)
     macs_pass = count_macs(model, frame, frame) - 2 * macs_encoder
@@ -99,11 +103,11 @@ def main():
         model.train()
         return float(np.mean(scores))
 
-    opt = torch.optim.AdamW(model.parameters(), 3e-4, weight_decay=1e-4)
+    opt = torch.optim.AdamW(model.parameters(), args.lr, weight_decay=1e-4)
     t0, step, log = time.time(), 0, []
     while (el := time.time() - t0) < args.seconds:
         for group in opt.param_groups:
-            group["lr"] = 1e-5 + (3e-4 - 1e-5) * 0.5 * (1 + np.cos(np.pi * min(1, el / args.seconds)))
+            group["lr"] = 1e-5 + (args.lr - 1e-5) * 0.5 * (1 + np.cos(np.pi * min(1, el / args.seconds)))
         a, g, b, t, tch = batch()
         y, flow, m = model(a, b, t)
         lphoto = (y - g).abs().mean()
@@ -131,6 +135,8 @@ def main():
         "macs_pass": macs_pass,
         "steps": step,
         "seconds": args.seconds,
+        "lr": args.lr,
+        "init": args.init,
         "test_psnr": e,
         "test_psnr_by_case": by_case,
         "log": log,

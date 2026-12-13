@@ -182,9 +182,11 @@ cargo xtask eval --out eval.json   # quality and speed of the models, through th
   from its start to its last wanted frame, which takes about as long as
   playing it at several times real speed.
 - `train.py` trains for `--seconds` of wall-clock time, so a faster GPU makes
-  more steps in the same budget. `--levels`, `--chans`, `--nres` and `--feat` change
-  the network's shape, but the shaders are written for the default one, and
-  `export.py` refuses any other.
+  more steps in the same budget. `--init MODEL.pt` starts from a saved
+  `state_dict` instead of random weights, to fine-tune it; then pass a lower
+  `--lr` than the default 3e-4, the starting learning rate. `--levels`,
+  `--chans`, `--nres` and `--feat` change the network's shape, but the
+  shaders are written for the default one, and `export.py` refuses any other.
 - Rerun `export.py` and `fixture.py` together: the fixture's expected frames
   are the PyTorch model's output.
 
