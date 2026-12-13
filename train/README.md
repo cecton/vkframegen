@@ -158,7 +158,7 @@ export VKFG_TRAIN_ROOT=~/Recordings/vkfg
 export TMPDIR=...                 # a disk with room: ffmpeg, MIOpen and PyTorch write there
 python dataset.py --train REC.mp4 --train REC2.mp4:30-590 --test REC3.mp4 \
     --train-windows 1500 --test-windows 150   # data/{train,test,index}.npy
-python teacher.py                 # data/train_teacher.npy, RIFE 4.6's targets per case
+python teacher.py                 # data/train_teacher.npy, RIFE 4.6's targets per case; rerun it to resume after an interruption (delete the .npy and .done to start over)
 python train.py NAME              # runs/NAME/{model.pt,result.json}, 60 min by default
 cp "$VKFG_TRAIN_ROOT/runs/NAME/model.pt" models/tiny.pt
 cp "$VKFG_TRAIN_ROOT/runs/NAME/result.json" models/result.json

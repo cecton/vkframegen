@@ -51,6 +51,9 @@ def main():
     targets = np.load(f"{data}/train_teacher.npy", mmap_mode="r")
     if targets.shape[:2] != (len(train), len(CASES)):
         raise SystemExit(f"{data}/train_teacher.npy does not match train.npy and common.CASES: rerun teacher.py")
+    done = f"{data}/train_teacher.done"
+    if not os.path.exists(done) or int(open(done).read()) != len(train):
+        raise SystemExit(f"{data}/train_teacher.npy is not complete (see {done}): rerun teacher.py")
 
     model = TinyIFNet(args.levels, args.chans, args.nres, args.feat).to(DEV)
     frame = torch.rand(1, 3, 1088, 1920, device=DEV)

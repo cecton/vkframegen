@@ -184,6 +184,10 @@ def main():
                 if k + o in want[r]:
                     raise SystemExit(f"two windows of {recordings[r]} share frames")
                 want[r][k + o] = (name, j, o)
+    # teacher.py would otherwise resume the targets and scores of the old windows
+    for stale in ("train_teacher.done", "teacher_scores.json"):
+        if os.path.exists(f"{data}/{stale}"):
+            os.remove(f"{data}/{stale}")
     arrays = {
         name: np.lib.format.open_memmap(f"{data}/{name}.npy", "w+", np.uint8, (len(ws), SPAN, H, W, 3))
         for name, ws in split.items()
