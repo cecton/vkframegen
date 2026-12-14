@@ -64,15 +64,23 @@ Benchmarks: `cargo bench` runs all three (criterion). `engine` (headless fgi eng
 
 ## Env var contract
 
-| var | meaning |
-|---|---|
-| `VKFRAMEGEN_DISABLE` | `1` = force inert regardless of the layer being loaded (escape hatch) |
-| `VKFRAMEGEN_LOG` | log destination path (optional; stderr otherwise) |
-| `VKFRAMEGEN_LOG_LEVEL` | `trace/debug/info/warn/error` |
-| `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0 (`lsfg` only: `tiny` ignores it) |
-| `VKFRAMEGEN_HDR` | `1` = R8G8B8A8_UNORM path, default off (R16G16B16A16 SFLOAT) |
-| `VKFRAMEGEN_MODEL` | `lsfg` (default) = the shaders from `Lossless.dll`; `tiny` = the project's own network; anything else disables the layer |
+| var                     | meaning                                                                                                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VKFRAMEGEN_DISABLE`    | `1` = force inert regardless of the layer being loaded (escape hatch)                                                                                   |
+| `VKFRAMEGEN_LOG`        | log destination path (optional; stderr otherwise)                                                                                                       |
+| `VKFRAMEGEN_LOG_LEVEL`  | `trace/debug/info/warn/error`                                                                                                                           |
+| `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0 (`lsfg` only: `tiny` ignores it)                                                                                            |
+| `VKFRAMEGEN_HDR`        | `1` = R8G8B8A8_UNORM path, default off (R16G16B16A16 SFLOAT)                                                                                            |
+| `VKFRAMEGEN_MODEL`      | `lsfg` (default) = the shaders from `Lossless.dll`; `tiny` = the project's own network; anything else disables the layer                                |
 | `VKFRAMEGEN_MULTIPLIER` | integer 1–4, default 2: frames presented per real frame (N−1 generated); 1 = no frame generation, present pacing only; anything else disables the layer |
+
+## Long-running jobs
+
+Training, the teacher's targets and evaluations can run for hours. Wait for such a job in the turn that started it, then carry out the steps that follow it (scoring, comparing, replacing the model): never end a turn by asking the user to come back when it finishes.
+
+- Start it detached (`systemd-inhibit --what=sleep:idle setsid nohup CMD > LOG 2>&1 &`), and keep its PID: a background Bash command is killed at its time limit, and the machine sleeping kills the job.
+- Wait with one background Bash command that exits only when the job has ended (`while kill -0 PID 2>/dev/null; do sleep 60; done; tail -n 40 LOG`, `timeout` 7200000), and start it again if it times out. Each wake-up costs a request, so do not poll for progress reports.
+- End the turn before the job ends only if the user asked to, or if the job failed in a way that needs their decision.
 
 ## Rules / conventions
 
