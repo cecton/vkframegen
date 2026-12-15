@@ -56,7 +56,11 @@ def main():
     data = f"{args.root}/data"
     test = np.load(f"{data}/test.npy", mmap_mode="r")
     src = sources(data, len(test))
-    models = {label(p): load(p) for p in args.models}
+    labels = [label(p) for p in args.models]
+    clashes = [p for p, name in zip(args.models, labels) if labels.count(name) > 1]
+    if clashes:
+        parser.error(f"checkpoints share a label: {clashes}")
+    models = {name: load(p) for name, p in zip(labels, args.models)}
     scores = {}
     with torch.no_grad():
         for i in range(0, len(test), args.every):

@@ -98,7 +98,7 @@ Known limits:
 ## Setup
 
 A Python 3.14 virtual environment with the ROCm build of PyTorch, outside the
-repository:
+repository (run the `pip` line from the repository root):
 
 ```sh
 python3.14 -m venv ~/vkfg-train-venv    # any path; a venv hard-codes it, so move it by recreating it
@@ -166,7 +166,7 @@ that takes `--root` uses when it is not given. The experiments below have their 
 ```sh
 cd train
 export VKFG_TRAIN_ROOT=~/Recordings/vkfg
-export TMPDIR=...                 # a disk with room: ffmpeg, MIOpen and PyTorch write there
+export TMPDIR=~/Recordings/tmp    # a disk with room: ffmpeg, MIOpen and PyTorch write there
 python dataset.py --train REC.mp4 --train REC2.mp4:30-590 --test REC3.mp4 \
     --train-windows 1500 --test-windows 150   # data/{train,test,index}.npy
 python teacher.py                 # data/train_teacher.npy, RIFE 4.6's targets per case; rerun it to resume after an interruption (delete the .npy and .done to start over)
@@ -249,8 +249,8 @@ Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
   to reading the disk.
 - **Fine-tuning from the shipped weights on v3 ties** (`--init` at `--lr 1e-4`,
   90 min): 31.87 dB, within 0.1 dB of the shipped model in every case. This
-  46,936-parameter network is near what it can fit, and more data does not
-  move it.
+  46,936-parameter network does not gain from more data; what helps it is a
+  better motion input (below).
 - **What limits it.** `probes.py oracle` on v2's test set: RIFE's own flow and
   mask give 30.64 dB at full size and at 1/4 (what `tiny` outputs), 30.46 at
   1/8, and 30.99 with the mask fixed at 0.5. So the output resolution is not
@@ -274,15 +274,16 @@ Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
   | shipped `tiny` (above)  |        |                                   | 28.77 | 27.20  | 27.64  | 26.55  | 26.28  | 27.02  |
 
   `--feat 8` alone or `--corr 1` alone gave nothing; together they leave the
-  blend plateau sooner (27.56 dB at step 10k against 26.80). On v3's test set
+  blend plateau sooner: x2 test score at step 10k is 27.05 dB with the mask
+  distillation and 27.56 without it, against 26.80 for the control. On v3's test set
   (75 of its 150 windows, every other one; not comparable with the 150-window
   figures above), x2 and x4's t = 1/2, shipped / control /
   `--feat 8 --corr 1 --mask-w 0`:
 
   | v3 test set          | x2                        | x4 1/2                    |
   | -------------------- | ------------------------- | ------------------------- |
-  | Species: Unknown     | 31.86 / 31.54 / **32.03** | 28.47 / 28.28 / **28.72** |
-  | Helldivers 2, 23 Nov | 30.92 / 30.71 / **31.33** | 27.99 / 27.86 / **28.36** |
+  | Species: Unknown     | 31.88 / 31.61 / **32.02** | 28.48 / 28.30 / **28.72** |
+  | Helldivers 2, 23 Nov | 30.98 / 30.78 / **31.37** | 28.07 / 27.95 / **28.38** |
 
   The cost is about 30% more multiply-adds per generated frame, and three times
   as many per real frame (0.05 to 0.15 G, from `--feat 8`'s encoder), plus a
