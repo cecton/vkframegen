@@ -13,7 +13,7 @@ import torch
 
 REPO = Path(__file__).resolve().parent.parent
 # the shader layout is fixed: tiny.rs hard-codes these block shapes
-LEVELS, CHANS, NRES, FEAT = (5, 4, 3, 2), (24, 24, 16, 16), 2, 4
+LEVELS, CHANS, NRES, FEAT, CORR = (5, 4, 3, 2), (24, 24, 16, 16), 2, 4, 0
 
 
 def groups(n):
@@ -68,8 +68,8 @@ def main():
     model = Path(sys.argv[1]).resolve()
     out = Path(sys.argv[2]) if len(sys.argv) > 2 else REPO / "shaders/fgi/src/tiny_weights.rs"
     cfg = json.loads((model.parent / "result.json").read_text())
-    shape = (tuple(cfg["levels"]), tuple(cfg["chans"]), cfg["nres"], cfg.get("feat"))
-    assert shape == (LEVELS, CHANS, NRES, FEAT), cfg
+    shape = (tuple(cfg["levels"]), tuple(cfg["chans"]), cfg["nres"], cfg.get("feat"), cfg.get("corr", 0))
+    assert shape == (LEVELS, CHANS, NRES, FEAT, CORR), cfg
     sd = {k: v.detach().cpu().numpy().astype(np.float32) for k, v in torch.load(model, map_location="cpu").items()}
     source = model.relative_to(REPO) if model.is_relative_to(REPO) else model.name
     parts = [

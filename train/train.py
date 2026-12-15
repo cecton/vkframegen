@@ -12,7 +12,7 @@ horizontally at random; AdamW, learning rate on a cosine from `--lr` (3e-4)
 to 1e-5 over the budget. The motion distillation weight fades from 0.01 to
 0.001, so the teacher guides the start and the real frame decides the end.
 
-usage: train.py [--root DIR] NAME [--seconds S] [--lr LR] [--init MODEL.pt] [--levels ...] [--chans ...] [--nres N] [--feat F]
+usage: train.py [--root DIR] NAME [--seconds S] [--lr LR] [--init MODEL.pt] [--levels ...] [--chans ...] [--nres N] [--feat F] [--corr R] [--mask-w W]
 """
 
 import argparse
@@ -42,6 +42,8 @@ def main():
     parser.add_argument("--chans", type=int, nargs="+", default=[24, 24, 16, 16])
     parser.add_argument("--nres", type=int, default=2)
     parser.add_argument("--feat", type=int, default=4)
+    parser.add_argument("--corr", type=int, default=0)
+    parser.add_argument("--mask-w", type=float, default=0.1)
     args = parser.parse_args()
     out = f"{args.root}/runs/{args.name}"
     os.makedirs(out, exist_ok=True)
@@ -57,7 +59,7 @@ def main():
     if not os.path.exists(done) or int(open(done).read()) != len(train):
         raise SystemExit(f"{data}/train_teacher.npy is not complete (see {done}): rerun teacher.py")
 
-    model = TinyIFNet(args.levels, args.chans, args.nres, args.feat).to(DEV)
+    model = TinyIFNet(args.levels, args.chans, args.nres, args.feat, args.corr).to(DEV)
     if args.init:
         model.load_state_dict(torch.load(args.init, map_location=DEV))
     frame = torch.rand(1, 3, 1088, 1920, device=DEV)
@@ -113,7 +115,7 @@ def main():
         lphoto = (y - g).abs().mean()
         lflow = (F.avg_pool2d(flow, 2) - tch[:, :4]).abs().mean()
         lmask = (F.avg_pool2d(m, 2) - tch[:, 4:5]).abs().mean()
-        loss = lphoto + 0.01 * lflow * max(0.1, 1 - el / args.seconds) + 0.1 * lmask
+        loss = lphoto + 0.01 * lflow * max(0.1, 1 - el / args.seconds) + args.mask_w * lmask
         opt.zero_grad()
         loss.backward()
         opt.step()
@@ -131,6 +133,8 @@ def main():
         "chans": args.chans,
         "nres": args.nres,
         "feat": args.feat,
+        "corr": args.corr,
+        "mask_w": args.mask_w,
         "macs_encoder": macs_encoder,
         "macs_pass": macs_pass,
         "steps": step,

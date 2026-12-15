@@ -20,8 +20,9 @@ and blended. The blocks run once per generated frame, since they depend on
 
 Channel order is the shaders' four-channel groups: block 0 reads
 [a features | b features | t, 0, 0, 0], the others [warped a features |
-warped b features | motion a.xy, b.xy | mask, t, 0, 0].
-shaders/fgi/src/tiny.rs runs the same network.
+warped b features | motion a.xy, b.xy | mask, t, 0, 0]. With `corr` > 0 each
+block also reads its correlation channels after those; the shaders do not
+compute them, so only the `corr` = 0 network is in shaders/fgi/src/tiny.rs.
 """
 
 import torch
@@ -100,15 +101,34 @@ def _plane(t, like):
 class TinyIFNet(nn.Module):
     """`levels`: pyramid level of each block's input, coarse to fine;
     `chans`: each block's width; `nres`: residual convolutions per block;
-    `feat`: feature channels per frame and level."""
+    `feat`: feature channels per frame and level;
+    `corr`: radius of the local correlation each block also reads (0 = none)."""
 
-    def __init__(self, levels=(5, 4, 3, 2), chans=(24, 24, 16, 16), nres=2, feat=4):
+    def __init__(self, levels=(5, 4, 3, 2), chans=(24, 24, 16, 16), nres=2, feat=4, corr=0):
         super().__init__()
         self.levels = levels
+        self.corr = corr
+        nc = (2 * corr + 1) ** 2 if corr else 0
         self.encoder = Encoder(feat, max(levels))
         self.blocks = nn.ModuleList(
-            [Block(2 * feat + 1 if i == 0 else 2 * feat + 6, c, nres) for i, c in enumerate(chans)]
+            [Block((2 * feat + 1 if i == 0 else 2 * feat + 6) + nc, c, nres) for i, c in enumerate(chans)]
         )
+
+    def _corr(self, a, b):
+        """Symmetric local correlation: mean over channels of a(x - d) * b(x + d), d in [-r, r]^2."""
+        r = self.corr
+        if not r:
+            return []
+        pa = F.pad(a, (r, r, r, r))
+        pb = F.pad(b, (2 * r, 2 * r, 2 * r, 2 * r))
+        h, w = a.shape[-2:]
+        out = []
+        for dy in range(-r, r + 1):
+            for dx in range(-r, r + 1):
+                sa = pa[..., r - dy:r - dy + h, r - dx:r - dx + w]
+                sb = pb[..., 2 * r + dy:2 * r + dy + h, 2 * r + dx:2 * r + dx + w]
+                out.append((sa * sb).mean(1, keepdim=True))
+        return out
 
     def forward(self, a, b, t=0.5):
         fa, fb = self.encoder(a), self.encoder(b)
@@ -116,12 +136,13 @@ class TinyIFNet(nn.Module):
         for block, level in zip(self.blocks, self.levels):
             tt = _plane(t, fa[level])
             if flow is None:
-                flow, mask = block(torch.cat([fa[level], fb[level], tt], 1))
+                flow, mask = block(torch.cat([fa[level], fb[level], tt] + self._corr(fa[level], fb[level]), 1))
             else:
                 k = 2 ** (prev - level)
                 flow = F.interpolate(flow, scale_factor=k, mode="bilinear", align_corners=False) * k
                 mask = F.interpolate(mask, scale_factor=k, mode="bilinear", align_corners=False)
-                x = torch.cat([warp(fa[level], flow[:, :2]), warp(fb[level], flow[:, 2:]), flow, mask, tt], 1)
+                wa, wb = warp(fa[level], flow[:, :2]), warp(fb[level], flow[:, 2:])
+                x = torch.cat([wa, wb, flow, mask, tt] + self._corr(wa, wb), 1)
                 df, dm = block(x)
                 flow, mask = flow + df, mask + dm
             prev = level

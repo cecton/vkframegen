@@ -101,8 +101,8 @@ A Python 3.14 virtual environment with the ROCm build of PyTorch, outside the
 repository:
 
 ```sh
-python3.14 -m venv ~/.cache/vkfg-train/venv
-~/.cache/vkfg-train/venv/bin/pip install --no-deps \
+python3.14 -m venv ~/vkfg-train-venv    # any path; a venv hard-codes it, so move it by recreating it
+~/vkfg-train-venv/bin/pip install --no-deps \
     --extra-index-url https://download.pytorch.org/whl/rocm7.14 -r train/requirements.txt
 ```
 
@@ -114,20 +114,27 @@ scripts use the `cuda` device, which PyTorch's CUDA build also provides on
 NVIDIA cards, but only the ROCm setup has been tried. The dataset step also
 needs `ffmpeg` and `ffprobe` on the `PATH`.
 
-The dataset, teacher, training and fixture scripts take their working
-directory from `--root DIR` or `VKFG_TRAIN_ROOT`. Data, teacher and runs live
-there, not in the repository: the shipped model's data takes about 22 GB.
+The dataset, teacher, training, fixture, `compare.py` and `probes.py` scripts
+take their working directory from `--root DIR` or `VKFG_TRAIN_ROOT`. Data,
+teacher and runs live there, not in the repository: the shipped model's data
+takes about 22 GB.
 
 ## Teacher
 
 RIFE 4.6 from the Practical-RIFE project (MIT licence), as packaged by the
-Bash2X/RIFE-Models mirror:
+Bash2X/RIFE-Models mirror. Each root the scripts use needs its own `rife46/`,
+since `common.teacher` reads `{root}/rife46`: `$VKFG_TRAIN_ROOT` for the
+Pipeline, and `v2` and `v3` for the experiments. The commands download it into
+`$VKFG_TRAIN_ROOT` and link it into the experiment roots (or copy it):
 
 ```sh
 mkdir -p "$VKFG_TRAIN_ROOT/rife46" && cd "$VKFG_TRAIN_ROOT/rife46"
 curl -L -o RIFE_v4.6.zip https://huggingface.co/Bash2X/RIFE-Models/resolve/main/RIFE_v4.6.zip
 sha256sum RIFE_v4.6.zip   # 9ca89704081b666c781c597a76e958f3b64ce2bc6129e9b6e53ec2e55bbbfe41
 unzip RIFE_v4.6.zip       # IFNet_HDv3.py and flownet.pkl, which common.teacher loads
+mkdir -p "$VKFG_TRAIN_ROOT/v2" "$VKFG_TRAIN_ROOT/v3"
+ln -s "$VKFG_TRAIN_ROOT/rife46" "$VKFG_TRAIN_ROOT/v2/rife46"
+ln -s "$VKFG_TRAIN_ROOT/rife46" "$VKFG_TRAIN_ROOT/v3/rife46"
 ```
 
 ## Recording
@@ -151,6 +158,10 @@ recording under Gamescope, 13 min 16 s, H.264 at 80 Mbit/s. It is not in the
 repository.
 
 ## Pipeline
+
+This recipe builds the default root, `$VKFG_TRAIN_ROOT`, which every script
+that takes `--root` uses when it is not given. The experiments below have their own roots
+(`$VKFG_TRAIN_ROOT/v2`, `v3`).
 
 ```sh
 cd train
@@ -185,10 +196,120 @@ cargo xtask eval --out eval.json   # quality and speed of the models, through th
   more steps in the same budget. `--init MODEL.pt` starts from a saved
   `state_dict` instead of random weights, to fine-tune it; then pass a lower
   `--lr` than the default 3e-4, the starting learning rate. `--levels`,
-  `--chans`, `--nres` and `--feat` change the network's shape, but the
-  shaders are written for the default one, and `export.py` refuses any other.
+  `--chans`, `--nres`, `--feat` and `--corr` change the network's shape, but
+  the shaders are written for the default one (`--corr 0`), and `export.py`
+  refuses any other. `--corr R` gives each block the local correlation of
+  its two frames' features over a (2R+1)² neighbourhood, the channel mean of
+  `a(x - d) * b(x + d)`; `--mask-w` (default 0.1) weighs the term that pulls
+  the mask towards RIFE's.
+- `compare.py MODEL.pt ...` scores checkpoints and the blend on
+  `data/test.npy`, per case and split by recording, in PyTorch: the way to
+  rank models whose shaders do not exist. `probes.py motion MODEL.pt` and
+  `probes.py oracle` are the two diagnostics of "Experiments".
 - Rerun `export.py` and `fixture.py` together: the fixture's expected frames
   are the PyTorch model's output.
 
+### Datasets of the experiments
+
+```sh
+REC=~/Recordings                  # the recordings' directory
+# each experiment has its own root, $VKFG_TRAIN_ROOT/v2 or /v3: the data goes
+# under it, and every later script of that experiment takes the same --root
+# v2, the shipped model's: one recording, two time ranges (345 / 57 windows)
+python dataset.py --root "$VKFG_TRAIN_ROOT/v2" --train $REC/Video_2026-10-21_13-32-59.mp4:30-590 --test $REC/Video_2026-10-21_13-32-59.mp4:600-700
+python teacher.py --root "$VKFG_TRAIN_ROOT/v2"
+# v3: six Helldivers 2 sessions to train, held out: the 23 Nov session and a
+# Species: Unknown one
+python dataset.py --root "$VKFG_TRAIN_ROOT/v3" --train-windows 1500 --test-windows 150 \
+    --train $REC/Video_2026-10-21_13-32-59.mp4 --train $REC/Video_2026-10-31_13-43-53_cut.mp4 \
+    --train $REC/Video_2026-11-01_16-05-31_cut.mp4 --train $REC/Video_2026-11-01_17-58-30.mp4 \
+    --train $REC/Video_2026-11-05_15-11-27.mp4 --train $REC/Video_2026-11-05_15-49-50.mp4 \
+    --test $REC/Video_2026-11-23_15-18-04_cut.mp4 --test $REC/Video_2026-11-09_16-11-28.mp4:600-3200
+python teacher.py --root "$VKFG_TRAIN_ROOT/v3"
+```
+
+v2 takes 22 GB, v3 about 98 GB with its teacher targets. v3 is bigger than
+the page cache, so training read the disk and made 3.5 steps/s instead of
+25: train on v2 unless the data is what is being tested.
+
 Training uses the whole GPU for its duration: do not run a game or a GPU test
 alongside it.
+
+## Experiments
+
+Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
+1072.
+
+- **More data from scratch did not help.** v3 (1500 windows of six
+  recordings, 6 h, 78,511 steps) scored 31.14 dB on its test set (150 windows:
+  Species: Unknown, a game it never saw, and the 23 Nov Helldivers 2
+  session), the shipped `tiny` (345 windows of one recording) 31.84, the blend
+  30.10. v3 also lost on its own training recordings, so it underfits: the
+  network learns more slowly from mixed recordings, and its time budget went
+  to reading the disk.
+- **Fine-tuning from the shipped weights on v3 ties** (`--init` at `--lr 1e-4`,
+  90 min): 31.87 dB, within 0.1 dB of the shipped model in every case. This
+  46,936-parameter network is near what it can fit, and more data does not
+  move it.
+- **What limits it.** `probes.py oracle` on v2's test set: RIFE's own flow and
+  mask give 30.64 dB at full size and at 1/4 (what `tiny` outputs), 30.46 at
+  1/8, and 30.99 with the mask fixed at 0.5. So the output resolution is not
+  the limit, and distilling RIFE's mask pulls `tiny` towards something worse
+  than a fixed 0.5 mask. `probes.py motion` shows `tiny` 2.06 dB below RIFE on
+  the near-static quartile (31.83 against 33.89 dB, flow error 0.33 px) and
+  1.52 dB below on the fastest one (24.73 against 26.25, flow error 6.18 px):
+  the gap is larger on static content, while the flow error grows with motion.
+  `tiny` estimates motion imprecisely, having to guess it from 4 feature
+  channels with plain convolutions.
+- **Correlation helps.** Giving each block the local correlation of its two
+  frames' features is how flow networks find motion. 60 minutes each on v2
+  (the control makes 73k steps against the shipped model's 93k, so compare the
+  rows with the control, not with the README):
+
+  | v2 test set             | params | G MACs per real / generated frame | x2    | x3 1/3 | x3 2/3 | x4 1/4 | x4 1/2 | x4 3/4 |
+  | ----------------------- | ------ | --------------------------------- | ----- | ------ | ------ | ------ | ------ | ------ |
+  | control (shipped shape) | 46,936 | 0.05 / 0.36                       | 28.29 | 26.84  | 27.27  | 26.21  | 25.97  | 26.69  |
+  | `--feat 8 --corr 1`     | 62,356 | 0.15 / 0.47                       | 28.97 | 27.39  | 27.81  | 26.62  | 26.35  | 27.14  |
+  | same, `--mask-w 0`      | 62,356 | 0.15 / 0.47                       | 29.08 | 27.70  | 27.92  | 26.93  | 26.51  | 27.13  |
+  | shipped `tiny` (above)  |        |                                   | 28.77 | 27.20  | 27.64  | 26.55  | 26.28  | 27.02  |
+
+  `--feat 8` alone or `--corr 1` alone gave nothing; together they leave the
+  blend plateau sooner (27.56 dB at step 10k against 26.80). On v3's test set
+  (75 of its 150 windows, every other one; not comparable with the 150-window
+  figures above), x2 and x4's t = 1/2, shipped / control /
+  `--feat 8 --corr 1 --mask-w 0`:
+
+  | v3 test set          | x2                        | x4 1/2                    |
+  | -------------------- | ------------------------- | ------------------------- |
+  | Species: Unknown     | 31.86 / 31.54 / **32.03** | 28.47 / 28.28 / **28.72** |
+  | Helldivers 2, 23 Nov | 30.92 / 30.71 / **31.33** | 27.99 / 27.86 / **28.36** |
+
+  The cost is about 30% more multiply-adds per generated frame, and three times
+  as many per real frame (0.05 to 0.15 G, from `--feat 8`'s encoder), plus a
+  few MB of encoder features at 1080p. The G figures count convolutions only
+  (`common.count_macs`), not the correlation's products. The shaders do not
+  compute correlation yet:
+  `export.py` refuses `--corr`, so this model needs `tiny.rs`,
+  `src/fgi/pass/tiny.rs`, `export.py`, `fixture.py` and the parity test ported
+  before it can ship. LSFG is still about 1 dB ahead at x2 on v2's test set.
+- **Not tried:** `--corr 2`, and a sixth pyramid level for fast motion (it
+  needs padding to 128, `common.pad64` pads to 64).
+
+## New machine
+
+1. Clone the repository and create the venv (Setup), at any path.
+2. Copy the recordings (`rsync`): nothing can be rebuilt without them.
+3. To skip the slow steps, also copy `$VKFG_TRAIN_ROOT/v2/data` (22 GB) and
+   `$VKFG_TRAIN_ROOT/rife46/` and link it into `v2` and `v3` as in "Teacher",
+   or download RIFE with the commands of "Teacher" (which also links it). Otherwise run `dataset.py` (see
+   the command lines above) and `teacher.py`, which takes hours. A copied cache without `data/train_teacher.done` needs
+   that file to contain the number of train windows (345 for v2).
+4. `Lossless.dll` comes from the Steam install of that machine: it is only
+   needed for the `lsfg` model and `cargo xtask eval`.
+5. From `train/`, with `TMPDIR` pointing at a disk with room, `train.py --root
+   "$VKFG_TRAIN_ROOT/v2" NAME --feat 8 --corr 1 --mask-w 0` repeats the best
+   experiment (the 3600 s default; it ran 60 minutes), and `compare.py --root
+   "$VKFG_TRAIN_ROOT/v2" "$VKFG_TRAIN_ROOT/v2/runs/NAME/model.pt" models/tiny.pt`
+   ranks it against `models/tiny.pt`. A longer run,
+   `--seconds 10800`, is expected to score higher: the curves were still
+   rising when it stopped.
