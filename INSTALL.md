@@ -110,6 +110,9 @@ Environment variables control the layer. The full list is in the env var table
 in `AGENTS.md`. The most useful ones:
 
 - `VKFRAMEGEN_DISABLE=1` keeps the layer loaded but passes every call through.
+- `VKFRAMEGEN_MODEL=tiny` selects the project's own network instead of the
+  default LSFG shaders (see `README.md`). The `config:` line then shows
+  `model=Tiny`.
 - `VKFRAMEGEN_MULTIPLIER=3` (or `4`) shows two (or three) generated frames per
   real one instead of one. `1` generates none, but still keeps vsync on and
   limits the game to the refresh rate without queueing frames. See below.
@@ -145,8 +148,9 @@ are not spaced evenly; this gets worse as the multiplier grows.
   object file` message means the manifest's `library_path` names a missing file:
   run `install.sh` again.
 - **After updating the repository.** Run `git pull`. If it changed `xtask/` or
-  `shaders/fgi/`, repeat the commands of step 2, then run `cargo build --release`
-  and `install.sh`.
+  `shaders/fgi/`, repeat the commands of step 2 (`cargo xtask shaders` alone
+  after a change under `shaders/fgi/`; `cargo build` does not regenerate them),
+  then run `cargo build --release` and `install.sh`.
 
 ## Uninstall
 

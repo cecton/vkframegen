@@ -14,6 +14,7 @@ Pure-Rust rewrite of a reference layer trimmed to its performance-mode backend. 
 
 ## Layout
 
+- `README.md` — what the layer is, the two models with their quality and speed, how to pick one; `INSTALL.md` — build and install.
 - `src/` — Rust: layer entry, hooks, fgi engine (frame-gen interface), config from env, logging, `shaders/` (generated, gitignored: the rust-gpu modules the engine embeds).
 - `docs/` — design spec (`superpowers/specs/`, kept current with the code) and the original implementation plan (`superpowers/plans/`, historical).
 - Repository root — `install.sh` installs the built library and manifest into `$XDG_DATA_HOME/vulkan/explicit_layer.d` (`~/.local/share` when unset or empty) (user guide: `INSTALL.md`); `VkLayer_vkframegen.json` is the manifest template; `flake.nix` is the dev shell (it has no layer package: the shaders cannot be generated inside a nix sandbox). `LICENSE-MIT` and `LICENSE-APACHE`: the project is dual-licensed `MIT OR Apache-2.0` (every `Cargo.toml` says so); the vendored code under `xtask/vendor/` keeps its own licences.

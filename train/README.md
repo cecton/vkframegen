@@ -39,15 +39,15 @@ blend.
 
 ## Model card
 
-|               |                                                                                                                                                                                                                                                                                                                   |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Parameters    | 62,356                                                                                                                                                                                                                                                                                                            |
-| Cost at 1080p | 0.15 G multiply-adds per real frame (the encoder), 0.47 G per generated frame (convolutions only)                                                                                                                                                                                                                 |
-| Engine time   | GPU time per real frame on an RX 6900 XT, generated frames included (`cargo xtask eval`): x2 765 µs, x3 1422 µs, x4 2067 µs, measured while a game used about half the GPU (LSFG in the same run: 524, 902, 1291 µs; at flow scale 0.5: 351 µs at x2). The previous shape took 348, 664 and 992 µs on an idle GPU |
-| Output        | the frame at any time between two real frames (every multiplier)                                                                                                                                                                                                                                                  |
-| Training data | 345 windows of five consecutive frames from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8)                                                                                                                                                                                                         |
-| Teacher       | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training                                                                                                                                                                                                                                         |
-| Training      | 3 hours on the RX 6900 XT, 201,488 steps, `--feat 8 --corr 1 --mask-w 0` (`models/result.json` has the log)                                                                                                                                                                                                       |
+|               |                                                                                                                                                                                                                                                             |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Parameters    | 62,356                                                                                                                                                                                                                                                      |
+| Cost at 1080p | 0.15 G multiply-adds per real frame (the encoder), 0.47 G per generated frame (convolutions only)                                                                                                                                                           |
+| Engine time   | GPU time per real frame on an idle RX 6900 XT, generated frames included (`cargo xtask eval`): x2 594 µs, x3 1106 µs, x4 1631 µs (LSFG in the same run: 396, 702, 997 µs; at flow scale 0.5: 284, 521, 745 µs). The previous shape took 348, 664 and 992 µs |
+| Output        | the frame at any time between two real frames (every multiplier)                                                                                                                                                                                            |
+| Training data | 345 windows of five consecutive frames from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8)                                                                                                                                                   |
+| Teacher       | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training                                                                                                                                                                                   |
+| Training      | 3 hours on the RX 6900 XT, 201,488 steps, `--feat 8 --corr 1 --mask-w 0` (`models/result.json` has the log)                                                                                                                                                 |
 
 Each window gives six training cases (`common.CASES`): the frames 2 apart with
 the one between (x2 at 60 fps), 3 apart with the two between (x3 at 40 fps),
@@ -76,12 +76,12 @@ the PyTorch numbers of training (`models/result.json`) hold at 1080p.
 
 **LSFG is still ahead on quality**, by 0.23 dB at x2 and 0.26 to 0.46 dB at
 x3 and x4, at full flow scale; `tiny` is within 0.2 dB of RIFE 4.6 at x4's
-t = 1/4 and 0.7 dB at x2. It beats LSFG at flow scale 0.5 in every case (by
-0.05 to 0.7 dB), but not on time: the correlation made it slower than LSFG
-at full flow scale (about 1.5 times its GPU time at x2 in the same run), where
-the previous shape was a little faster. What it offers over LSFG is that it
-needs no `Lossless.dll` and that its training is open. The scores are of one
-game, the one `tiny` was trained on and LSFG was not.
+t = 1/4 and 0.7 dB at x2. On these windows it beats LSFG at flow scale 0.5 in
+every case (by 0.05 to 0.7 dB), but not on time: the correlation made it
+slower than LSFG at full flow scale (1.5 to 1.6 times its GPU time at every
+multiplier), where the previous shape was a little faster. What it offers
+over LSFG is that it needs no `Lossless.dll` and that its training is open.
+The scores are of one game, the one `tiny` was trained on and LSFG was not.
 
 The previous `tiny`, without encoder or timestep (x2 only, 30 minutes of
 training on triplets), scored 28.73 dB at x2 and 26.24 dB at x4's t = 1/2 on
@@ -94,10 +94,12 @@ Known limits:
   recording, so the scores say nothing about other games yet.
 - Still improving when training stopped: a longer run would likely score
   higher.
-- Trained at sizes that are multiples of 64. At other sizes (1080p) the engine
-  rounds the pyramid up and pads with zeros at the bottom edge, where PyTorch
-  pads by repeating the last row. The parity test only covers a 384×256 crop,
-  but `cargo xtask eval` shows the difference does not matter on 1080p frames.
+- Trained at sizes that are multiples of 64. At other sizes the engine rounds
+  the pyramid up and pads with zeros at the bottom and right edges, where
+  PyTorch pads by repeating the last row and column. At 1080p only the bottom
+  edge is padded (1920 is a multiple of 64, 1080 is not). The parity test only
+  covers a 384×256 crop, but `cargo xtask eval` shows the difference does not
+  matter on 1080p frames.
 
 ## Setup
 
@@ -276,7 +278,7 @@ Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
   | control (shipped shape) | 46,936 | 0.05 / 0.36                       | 28.29 | 26.84  | 27.27  | 26.21  | 25.97  | 26.69  |
   | `--feat 8 --corr 1`     | 62,356 | 0.15 / 0.47                       | 28.97 | 27.39  | 27.81  | 26.62  | 26.35  | 27.14  |
   | same, `--mask-w 0`      | 62,356 | 0.15 / 0.47                       | 29.08 | 27.70  | 27.92  | 26.93  | 26.51  | 27.13  |
-  | previously shipped      |        |                                   | 28.77 | 27.20  | 27.64  | 26.55  | 26.28  | 27.02  |
+  | previously shipped      |        |                                   | 28.76 | 27.20  | 27.64  | 26.55  | 26.28  | 27.02  |
 
   `--feat 8` alone or `--corr 1` alone gave nothing; together they leave the
   blend plateau sooner: x2 test score at step 10k is 27.05 dB with the mask
@@ -295,12 +297,20 @@ Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
   few MB of encoder features at 1080p. The G figures count convolutions only
   (`common.count_macs`), not the correlation's products. The shaders turned
   out slower than that suggests: through the engine the new shape takes about
-  twice the GPU time of the previous one (see the model card), since the
+  1.7 times the GPU time of the previous one (see the model card), since the
   blocks read nine groups of input per tap and the encoder writes two.
 - **Shipped:** `models/tiny.pt` is the 3-hour `--feat 8 --corr 1 --mask-w 0`
   run (201,488 steps, 29.91 dB at x2 on v2's test set). The weights it
   replaced (4 feature channels, no correlation, 28.76 dB there) are in the
   git history; "shipped" in the rows above means them.
+- **Reproduce it:** with the v2 dataset and teacher built (see
+  [Datasets of the experiments](#datasets-of-the-experiments)):
+
+  ```sh
+  python train.py c18 --root "$VKFG_TRAIN_ROOT/v2" --feat 8 --corr 1 --mask-w 0 --seconds 10800
+  ```
+
+  A run on another GPU or with another step count will not match it exactly.
 - **Not tried:** `--corr 2`, and a sixth pyramid level for fast motion (it
   needs padding to 128, `common.pad64` pads to 64).
 
