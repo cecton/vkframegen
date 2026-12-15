@@ -293,6 +293,13 @@ Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
   `export.py` refuses `--corr`, so this model needs `tiny.rs`,
   `src/fgi/pass/tiny.rs`, `export.py`, `fixture.py` and the parity test ported
   before it can ship. LSFG is still about 1 dB ahead at x2 on v2's test set.
+- **Kept weights:** `models/c18.pt` and `models/c18.result.json` are the 3-hour
+  `--feat 8 --corr 1 --mask-w 0` run (201,488 steps, 29.91 dB at x2 on v2's
+  test set, against 28.76 for the shipped `tiny`). They run in PyTorch only and
+  are not exported to the shaders. `compare.py` builds a checkpoint with the
+  shape in the `result.json` next to it, and this one's is named
+  `c18.result.json`, so copy the pair into a directory of its own as `model.pt`
+  and `result.json` to score them (the default shape does not load the weights).
 - **Not tried:** `--corr 2`, and a sixth pyramid level for fast motion (it
   needs padding to 128, `common.pad64` pads to 64).
 
