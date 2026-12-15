@@ -33,8 +33,8 @@ def main():
     parser.add_argument("model", nargs="?", default=str(Path(__file__).parent / "models/tiny.pt"))
     args = parser.parse_args()
     test = np.load(f"{args.root}/data/test.npy", mmap_mode="r")
-    cfg = json.loads((Path(args.model).parent / "result.json").read_text())
-    model = TinyIFNet(cfg["levels"], cfg["chans"], cfg["nres"], cfg["feat"]).to(DEV)
+    cfg = json.loads(Path(args.model).with_name("result.json").read_text())
+    model = TinyIFNet(cfg["levels"], cfg["chans"], cfg["nres"], cfg["feat"], cfg.get("corr", 0)).to(DEV)
     model.load_state_dict(torch.load(args.model, map_location=DEV))
     model.eval()
 

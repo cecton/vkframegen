@@ -47,13 +47,14 @@ const GENERATED: usize = 3;
 
 /// Mean |engine - PyTorch| over every channel, in 8-bit steps. fp16
 /// rounding of the intermediates leaves well under one step on average
-/// (0.075 to 0.18 on the reference GPU, over the six generated frames);
-/// scaling one weight table by 0.9 moves it to 3 steps.
+/// (0.03 to 0.04 on the reference GPU, over the six generated frames);
+/// scaling the first encoder's weights by 0.9 moves it to 0.4 to 0.6 steps.
 const MEAN_STEPS: f64 = 0.25;
 /// Share of channels allowed more than `TAIL_STEPS` apart: a flow that
 /// rounds differently can move a sharp edge by a fraction of a pixel, which
-/// changes the few channels on the edge by several steps (none were more
-/// than 2 steps apart on the reference GPU).
+/// changes the few channels on the edge by several steps (on the reference
+/// GPU 0.02% of channels were over 4 steps in one frame, the largest gap 11
+/// steps).
 const TAIL_SHARE: f64 = 0.001;
 const TAIL_STEPS: u8 = 4;
 /// How much worse than PyTorch's the engine's frame may be, against the

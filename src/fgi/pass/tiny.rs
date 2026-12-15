@@ -30,12 +30,20 @@ use crate::fgi::utils::BarrierBuilder;
 use vk::DescriptorType as D;
 
 /// Pyramid levels of the frames: 1 (half) to 5. Level 1 is the frame's
-/// colour, levels 2 to 5 its features (one group of four channels).
+/// colour, levels 2 to 5 its features (`FEATURE_GROUPS` groups of four
+/// channels).
 const LEVELS: usize = 5;
+const FEATURE_GROUPS: usize = 2;
 /// Each block's input level, coarse to fine, its input width and its width
-/// in groups of four channels. Fixed by the shaders.
+/// in groups of four channels. Fixed by the shaders. An input is both
+/// frames' features, block 0's `t` or the other blocks' motion, mask and `t`,
+/// then three groups of correlation.
 const BLOCK_LEVEL: [usize; 4] = [5, 4, 3, 2];
-const BLOCK_INPUT_GROUPS: [usize; 4] = [3, 4, 4, 4];
+const BLOCK_INPUT_GROUPS: [usize; 4] = [8, 9, 9, 9];
+/// Where the correlation groups start in a block's input, and the groups of
+/// its motion and mask-and-`t` images.
+const CORR_AT: [usize; 4] = [5, 6, 6, 6];
+const FLOW_AT: usize = 4;
 const BLOCK_GROUPS: [usize; 4] = [6, 6, 4, 4];
 
 /// Format of every intermediate image (pyramid, features, estimates).
@@ -51,15 +59,16 @@ pub(crate) fn tiny_shader_table(name: &str) -> Option<Vec<(usize, vk::Descriptor
         ],
         "tiny_prep0" => vec![
             (1, D::UNIFORM_BUFFER),
-            (2, D::SAMPLED_IMAGE),
-            (3, D::STORAGE_IMAGE),
+            (4, D::SAMPLED_IMAGE),
+            (5, D::STORAGE_IMAGE),
         ],
         "tiny_prep" => vec![
             (1, D::UNIFORM_BUFFER),
             (1, D::SAMPLER),
-            (4, D::SAMPLED_IMAGE),
-            (4, D::STORAGE_IMAGE),
+            (6, D::SAMPLED_IMAGE),
+            (6, D::STORAGE_IMAGE),
         ],
+        "tiny_corr" => vec![(4, D::SAMPLED_IMAGE), (3, D::STORAGE_IMAGE)],
         "tiny_blend" => vec![
             (1, D::SAMPLER),
             (4, D::SAMPLED_IMAGE),
@@ -69,8 +78,17 @@ pub(crate) fn tiny_shader_table(name: &str) -> Option<Vec<(usize, vk::Descriptor
             if let Some(rest) = name.strip_prefix("tiny_e") {
                 let (l, stage) = rest.split_once('_')?;
                 let l: usize = l.parse().ok()?;
-                return ((2..=LEVELS).contains(&l) && matches!(stage, "down" | "res"))
-                    .then(|| vec![(1, D::SAMPLED_IMAGE), (1, D::STORAGE_IMAGE)]);
+                let reads = if l == 2 && stage == "down" {
+                    1
+                } else {
+                    FEATURE_GROUPS
+                };
+                return ((2..=LEVELS).contains(&l) && matches!(stage, "down" | "res")).then(|| {
+                    vec![
+                        (reads, D::SAMPLED_IMAGE),
+                        (FEATURE_GROUPS, D::STORAGE_IMAGE),
+                    ]
+                });
             }
             let rest = name.strip_prefix("tiny_b")?;
             let (k, stage) = rest.split_once('_')?;
@@ -305,28 +323,33 @@ impl Tiny {
         // the encoder: level 1 of the new frame, then per level a stride-2
         // convolution into `down` and a residual one into the slot's features
         let colour = image(device, extents[1])?;
-        let down: Vec<Image> = (2..=LEVELS)
-            .map(|l| image(device, extents[l]))
+        let down: Vec<Vec<Image>> = (2..=LEVELS)
+            .map(|l| images(device, extents[l], FEATURE_GROUPS))
             .collect::<Result<_>>()?;
-        let slot =
-            || -> Result<Vec<Image>> { (2..=LEVELS).map(|l| image(device, extents[l])).collect() };
+        let slot = || -> Result<Vec<Vec<Image>>> {
+            (2..=LEVELS)
+                .map(|l| images(device, extents[l], FEATURE_GROUPS))
+                .collect()
+        };
         let features = [slot()?, slot()?];
-        let feature = |slot: usize, level: usize| &features[slot][level - 2];
+        let feature = |slot: usize, level: usize| -> Vec<&Image> {
+            features[slot][level - 2].iter().collect()
+        };
         let encode_for = |slot: usize| -> Result<Vec<Step>> {
             let frame = input_for_frame(slot as u64, in_img_0, in_img_1);
             let mut steps = vec![b.step("tiny_pool", true, &[frame], &[&colour], extents[1])?];
             for l in 2..=LEVELS {
                 let from = if l == 2 {
-                    &colour
+                    vec![&colour]
                 } else {
                     feature(slot, l - 1)
                 };
-                let tmp = &down[l - 2];
-                steps.push(b.conv(&format!("tiny_e{l}_down"), &[from], &[tmp], extents[l])?);
+                let tmp: Vec<&Image> = down[l - 2].iter().collect();
+                steps.push(b.conv(&format!("tiny_e{l}_down"), &from, &tmp, extents[l])?);
                 steps.push(b.conv(
                     &format!("tiny_e{l}_res"),
-                    &[tmp],
-                    &[feature(slot, l)],
+                    &tmp,
+                    &feature(slot, l),
                     extents[l],
                 )?);
             }
@@ -349,11 +372,15 @@ impl Tiny {
             let h_refs: Vec<&Image> = h.iter().collect();
             let h2_refs: Vec<&Image> = h2.iter().collect();
             let (flow, mask) = (image(device, at)?, image(device, at)?);
+            debug_assert_eq!(x.len(), CORR_AT[k] + 3);
             let mut up_reads = h_refs.clone();
             if k > 0 {
-                up_reads.extend([&x[2], &x[3]]);
+                up_reads.extend([&x[FLOW_AT], &x[FLOW_AT + 1]]);
             }
+            let corr_in: Vec<&Image> = x[..4].iter().collect();
+            let corr_out: Vec<&Image> = x[CORR_AT[k]..].iter().collect();
             blocks.push(vec![
+                b.step("tiny_corr", false, &corr_in, &corr_out, at)?,
                 b.conv(&format!("tiny_b{k}_down"), &x_refs, &h_refs, below)?,
                 b.conv(&format!("tiny_b{k}_res0"), &h_refs, &h2_refs, below)?,
                 b.conv(&format!("tiny_b{k}_res1"), &h2_refs, &h_refs, below)?,
@@ -372,19 +399,16 @@ impl Tiny {
             let cb = vk.resources.get_buffer(device, timestamp, false, false)?;
             let mut prep = Vec::with_capacity(BLOCK_LEVEL.len());
             for (k, &level) in BLOCK_LEVEL.iter().enumerate() {
-                let x_refs: Vec<&Image> = inputs[k].iter().collect();
+                let x_refs: Vec<&Image> = inputs[k][..CORR_AT[k]].iter().collect();
                 let prep_for = |fc: usize| {
-                    let (a, bb) = (feature((fc + 1) % 2, level), feature(fc % 2, level));
+                    let mut reads = feature((fc + 1) % 2, level);
+                    reads.extend(feature(fc % 2, level));
                     match &estimates[k] {
-                        None => b.prep("tiny_prep0", &cb, false, &[a, bb], &x_refs, extents[level]),
-                        Some((f, m)) => b.prep(
-                            "tiny_prep",
-                            &cb,
-                            true,
-                            &[a, bb, f, m],
-                            &x_refs,
-                            extents[level],
-                        ),
+                        None => b.prep("tiny_prep0", &cb, false, &reads, &x_refs, extents[level]),
+                        Some((f, m)) => {
+                            reads.extend([f, m]);
+                            b.prep("tiny_prep", &cb, true, &reads, &x_refs, extents[level])
+                        }
                     }
                 };
                 prep.push([prep_for(0)?, prep_for(1)?]);

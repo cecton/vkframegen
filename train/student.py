@@ -21,8 +21,8 @@ and blended. The blocks run once per generated frame, since they depend on
 Channel order is the shaders' four-channel groups: block 0 reads
 [a features | b features | t, 0, 0, 0], the others [warped a features |
 warped b features | motion a.xy, b.xy | mask, t, 0, 0]. With `corr` > 0 each
-block also reads its correlation channels after those; the shaders do not
-compute them, so only the `corr` = 0 network is in shaders/fgi/src/tiny.rs.
+block also reads its correlation channels after those; the shaders compute
+them for `corr` = 1, `feat` = 8 only (shaders/fgi/src/tiny.rs).
 """
 
 import torch

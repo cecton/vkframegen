@@ -1,14 +1,14 @@
 {
  "width": 384,
  "height": 256,
- "source": "test window 26, rows 64-320, columns 704-1088",
- "psnr_torch_1": 16.523,
- "psnr_torch_rev_1": 20.469,
- "psnr_blend_1": 13.004,
- "psnr_torch_2": 18.428,
- "psnr_torch_rev_2": 18.959,
- "psnr_blend_2": 12.974,
- "psnr_torch_3": 21.07,
- "psnr_torch_rev_3": 15.734,
- "psnr_blend_3": 14.102
+ "source": "test window 30, rows 448-704, columns 1088-1472",
+ "psnr_torch_1": 29.09,
+ "psnr_torch_rev_1": 28.893,
+ "psnr_blend_1": 18.241,
+ "psnr_torch_2": 29.808,
+ "psnr_torch_rev_2": 28.991,
+ "psnr_blend_2": 17.328,
+ "psnr_torch_3": 28.341,
+ "psnr_torch_rev_3": 29.052,
+ "psnr_blend_3": 18.039
 }

@@ -2,9 +2,10 @@
 //!
 //! The network has RIFE's coarse-to-fine structure, shrunk for the frame
 //! budget of the layer, with a per-frame feature encoder and a timestep
-//! input; `train/` holds how it was trained, and `train/models/result.json`
-//! its log. Given the previous frame `a`, the next frame `b` and the time `t`
-//! of the frame to generate between them (the pass timestamp of the constant
+//! input and a local correlation of the two frames' features; `train/` holds
+//! how it was trained, and `train/models/result.json` its log. Given the
+//! previous frame `a`, the next frame `b` and the time `t` of the frame to
+//! generate between them (the pass timestamp of the constant
 //! buffer, `(i + 1) / N` for generated frame `i` of multiplier `N`), it
 //! estimates two motion fields: where each pixel of the generated frame comes
 //! from in `a`, and where it comes from in `b`. It also estimates a mask
@@ -27,15 +28,20 @@
 //!    - `tiny_pool` halves it to level 1 (2×2 averages, edges repeated).
 //!    - `tiny_e{l}_down`, `tiny_e{l}_res` for levels 2 to 5: a stride-2 3×3
 //!      convolution with leaky ReLU from the level above (level 2 from the
-//!      colour at level 1), then a residual one: four feature channels per
-//!      level.
+//!      colour at level 1), then a residual one: eight feature channels per
+//!      level, two groups of features.
 //! 2. Once per generated frame, four blocks refine the estimate from level 5
 //!    to level 2. Block `k` works at level `5 - k`:
 //!    - `tiny_prep*` builds its input: block 0 takes both frames' features
-//!      and `t` (9 channels in 3 groups); the others both frames' features
+//!      and `t` (17 channels in 5 groups); the others both frames' features
 //!      warped by the estimate of the block before, upsampled ×2, then that
-//!      estimate itself and `t` (14 channels in 4 groups: `a` features, `b`
+//!      estimate itself and `t` (22 channels in 6 groups: `a` features, `b`
 //!      features, motion `a.xy b.xy`, then mask and `t`).
+//!    - `tiny_corr` adds three groups: the correlation of the two frames'
+//!      features over a 3×3 neighbourhood, as `train/student.py` computes it.
+//!      A convolution sees them after the input's last group, so
+//!      `train/export.py` moves their weights past the padding of the
+//!      groups before.
 //!    - `tiny_b*_down`: a stride-2 3×3 convolution with leaky ReLU, to
 //!      24 channels (blocks 0 and 1) or 16 (blocks 2 and 3) at half the
 //!      block's level.
@@ -162,59 +168,119 @@ fn timestamp(cb: &[Vec4; 3]) -> f32 {
     cb[1].w
 }
 
-/// Input of block 0: both frames' features at level 5, then `t`.
+/// Input of block 0: both frames' features at level 5 (two groups each),
+/// then `t`.
 #[spirv(compute(threads(8, 8, 1), entry_point_name = "tiny_prep0"))]
 pub fn tiny_prep0(
     #[spirv(uniform, descriptor_set = 0, binding = 0)] cb: &[Vec4; 3],
-    #[spirv(descriptor_set = 0, binding = 1)] a: &Tex,
-    #[spirv(descriptor_set = 0, binding = 2)] b: &Tex,
-    #[spirv(descriptor_set = 0, binding = 3)] x0: &Uav,
-    #[spirv(descriptor_set = 0, binding = 4)] x1: &Uav,
-    #[spirv(descriptor_set = 0, binding = 5)] x2: &Uav,
+    #[spirv(descriptor_set = 0, binding = 1)] a0: &Tex,
+    #[spirv(descriptor_set = 0, binding = 2)] a1: &Tex,
+    #[spirv(descriptor_set = 0, binding = 3)] b0: &Tex,
+    #[spirv(descriptor_set = 0, binding = 4)] b1: &Tex,
+    #[spirv(descriptor_set = 0, binding = 5)] x0: &Uav,
+    #[spirv(descriptor_set = 0, binding = 6)] x1: &Uav,
+    #[spirv(descriptor_set = 0, binding = 7)] x2: &Uav,
+    #[spirv(descriptor_set = 0, binding = 8)] x3: &Uav,
+    #[spirv(descriptor_set = 0, binding = 9)] x4: &Uav,
     #[spirv(global_invocation_id)] id: UVec3,
 ) {
     let p = pixel(id);
-    let size = size_of(a);
+    let size = size_of(a0);
     if !inside(p, size) {
         return;
     }
     unsafe {
-        x0.write(p, fetch(a, p, size));
-        x1.write(p, fetch(b, p, size));
-        x2.write(p, Vec4::new(timestamp(cb), 0.0, 0.0, 0.0));
+        x0.write(p, fetch(a0, p, size));
+        x1.write(p, fetch(a1, p, size));
+        x2.write(p, fetch(b0, p, size));
+        x3.write(p, fetch(b1, p, size));
+        x4.write(p, Vec4::new(timestamp(cb), 0.0, 0.0, 0.0));
     }
 }
 
-/// Input of blocks 1 to 3 at their level: the estimate of the block before,
-/// upsampled ×2 (motion in pixels doubles), both frames' features warped by
-/// it, the estimate itself and `t`: (warped a features, warped b features,
-/// motion a.xy b.xy, (mask, t, 0, 0)).
+/// Input of blocks 1 to 3 at their level, before the correlation: the
+/// estimate of the block before, upsampled ×2 (motion in pixels doubles),
+/// both frames' features warped by it (two groups each), the estimate itself
+/// and `t`: (warped a, warped b, motion a.xy b.xy, (mask, t, 0, 0)).
 #[spirv(compute(threads(8, 8, 1), entry_point_name = "tiny_prep"))]
 pub fn tiny_prep(
     #[spirv(uniform, descriptor_set = 0, binding = 0)] cb: &[Vec4; 3],
     #[spirv(descriptor_set = 0, binding = 1)] s: &Sampler,
-    #[spirv(descriptor_set = 0, binding = 2)] a: &Tex,
-    #[spirv(descriptor_set = 0, binding = 3)] b: &Tex,
-    #[spirv(descriptor_set = 0, binding = 4)] flow: &Tex,
-    #[spirv(descriptor_set = 0, binding = 5)] mask: &Tex,
-    #[spirv(descriptor_set = 0, binding = 6)] x0: &Uav,
-    #[spirv(descriptor_set = 0, binding = 7)] x1: &Uav,
-    #[spirv(descriptor_set = 0, binding = 8)] x2: &Uav,
-    #[spirv(descriptor_set = 0, binding = 9)] x3: &Uav,
+    #[spirv(descriptor_set = 0, binding = 2)] a0: &Tex,
+    #[spirv(descriptor_set = 0, binding = 3)] a1: &Tex,
+    #[spirv(descriptor_set = 0, binding = 4)] b0: &Tex,
+    #[spirv(descriptor_set = 0, binding = 5)] b1: &Tex,
+    #[spirv(descriptor_set = 0, binding = 6)] flow: &Tex,
+    #[spirv(descriptor_set = 0, binding = 7)] mask: &Tex,
+    #[spirv(descriptor_set = 0, binding = 8)] x0: &Uav,
+    #[spirv(descriptor_set = 0, binding = 9)] x1: &Uav,
+    #[spirv(descriptor_set = 0, binding = 10)] x2: &Uav,
+    #[spirv(descriptor_set = 0, binding = 11)] x3: &Uav,
+    #[spirv(descriptor_set = 0, binding = 12)] x4: &Uav,
+    #[spirv(descriptor_set = 0, binding = 13)] x5: &Uav,
     #[spirv(global_invocation_id)] id: UVec3,
 ) {
     let p = pixel(id);
-    let size = size_of(a);
+    let size = size_of(a0);
     if !inside(p, size) {
         return;
     }
     let f = upsample(flow, s, p, 2.0) * 2.0;
     let m = upsample(mask, s, p, 2.0).x;
+    let at = p.as_vec2() + Vec2::new(f.x, f.y);
+    let bt = p.as_vec2() + Vec2::new(f.z, f.w);
     unsafe {
-        x0.write(p, sample_px(a, s, p.as_vec2() + Vec2::new(f.x, f.y), size));
-        x1.write(p, sample_px(b, s, p.as_vec2() + Vec2::new(f.z, f.w), size));
-        x2.write(p, f);
-        x3.write(p, Vec4::new(m, timestamp(cb), 0.0, 0.0));
+        x0.write(p, sample_px(a0, s, at, size));
+        x1.write(p, sample_px(a1, s, at, size));
+        x2.write(p, sample_px(b0, s, bt, size));
+        x3.write(p, sample_px(b1, s, bt, size));
+        x4.write(p, f);
+        x5.write(p, Vec4::new(m, timestamp(cb), 0.0, 0.0));
+    }
+}
+
+/// The 3×3 local correlation of a block's two feature maps (the first four
+/// groups of its input, zero outside the image): for each offset `d` in
+/// `[-1, 1]²`, `dy` outer and `dx` inner, the mean over the eight channels of
+/// `a(p - d) · b(p + d)`. Nine values in three groups, the last padded.
+#[spirv(compute(threads(8, 8, 1), entry_point_name = "tiny_corr"))]
+pub fn tiny_corr(
+    #[spirv(descriptor_set = 0, binding = 0)] a0: &Tex,
+    #[spirv(descriptor_set = 0, binding = 1)] a1: &Tex,
+    #[spirv(descriptor_set = 0, binding = 2)] b0: &Tex,
+    #[spirv(descriptor_set = 0, binding = 3)] b1: &Tex,
+    #[spirv(descriptor_set = 0, binding = 4)] c0: &Uav,
+    #[spirv(descriptor_set = 0, binding = 5)] c1: &Uav,
+    #[spirv(descriptor_set = 0, binding = 6)] c2: &Uav,
+    #[spirv(global_invocation_id)] id: UVec3,
+) {
+    let p = pixel(id);
+    let size = size_of(a0);
+    if !inside(p, size) {
+        return;
+    }
+    let at = |n: i32| {
+        let d = IVec2::new(n % 3 - 1, n / 3 - 1);
+        let (qa, qb) = (p - d, p + d);
+        let dot = fetch(a0, qa, size).dot(fetch(b0, qb, size))
+            + fetch(a1, qa, size).dot(fetch(b1, qb, size));
+        dot * 0.125
+    };
+    let c = [
+        at(0),
+        at(1),
+        at(2),
+        at(3),
+        at(4),
+        at(5),
+        at(6),
+        at(7),
+        at(8),
+    ];
+    unsafe {
+        c0.write(p, Vec4::new(c[0], c[1], c[2], c[3]));
+        c1.write(p, Vec4::new(c[4], c[5], c[6], c[7]));
+        c2.write(p, Vec4::new(c[8], 0.0, 0.0, 0.0));
     }
 }
 
@@ -382,48 +448,48 @@ macro_rules! up4x4 {
 conv_down!(
     /// Encoder, level 2: from the frame's colour at level 1.
     tiny_e2_down = "tiny_e2_down", w::E2_DOWN, w::E2_DOWN_BIAS,
-    in = [x0: 0], out = [0 => h0: 1]
+    in = [x0: 0], out = [0 => h0: 1, 1 => h1: 2]
 );
 conv_res!(
     tiny_e2_res = "tiny_e2_res", w::E2_RES, w::E2_RES_BIAS,
-    in = [x0: 0], out = [0 => h0: 1]
+    in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 
 conv_down!(
     /// Encoder, level 3: from the level-2 features.
     tiny_e3_down = "tiny_e3_down", w::E3_DOWN, w::E3_DOWN_BIAS,
-    in = [x0: 0], out = [0 => h0: 1]
+    in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 conv_res!(
     tiny_e3_res = "tiny_e3_res", w::E3_RES, w::E3_RES_BIAS,
-    in = [x0: 0], out = [0 => h0: 1]
+    in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 
 conv_down!(
     /// Encoder, level 4: from the level-3 features.
     tiny_e4_down = "tiny_e4_down", w::E4_DOWN, w::E4_DOWN_BIAS,
-    in = [x0: 0], out = [0 => h0: 1]
+    in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 conv_res!(
     tiny_e4_res = "tiny_e4_res", w::E4_RES, w::E4_RES_BIAS,
-    in = [x0: 0], out = [0 => h0: 1]
+    in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 
 conv_down!(
     /// Encoder, level 5: from the level-4 features.
     tiny_e5_down = "tiny_e5_down", w::E5_DOWN, w::E5_DOWN_BIAS,
-    in = [x0: 0], out = [0 => h0: 1]
+    in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 conv_res!(
     tiny_e5_res = "tiny_e5_res", w::E5_RES, w::E5_RES_BIAS,
-    in = [x0: 0], out = [0 => h0: 1]
+    in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 
 conv_down!(
-    /// Block 0, level 5 → 6: 9 channels to 24.
+    /// Block 0, level 5 → 6: 17 channels and 9 correlations to 24.
     tiny_b0_down = "tiny_b0_down", w::B0_DOWN, w::B0_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2],
-    out = [0 => h0: 3, 1 => h1: 4, 2 => h2: 5, 3 => h3: 6, 4 => h4: 7, 5 => h5: 8]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7],
+    out = [0 => h0: 8, 1 => h1: 9, 2 => h2: 10, 3 => h3: 11, 4 => h4: 12, 5 => h5: 13]
 );
 conv_res!(
     tiny_b0_res0 = "tiny_b0_res0", w::B0_RES0, w::B0_RES0_BIAS,
@@ -443,10 +509,10 @@ up4x4!(
 );
 
 conv_down!(
-    /// Block 1, level 4 → 5: 14 channels to 24.
+    /// Block 1, level 4 → 5: 22 channels and 9 correlations to 24.
     tiny_b1_down = "tiny_b1_down", w::B1_DOWN, w::B1_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3],
-    out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7, 4 => h4: 8, 5 => h5: 9]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7, x8: 8],
+    out = [0 => h0: 9, 1 => h1: 10, 2 => h2: 11, 3 => h3: 12, 4 => h4: 13, 5 => h5: 14]
 );
 conv_res!(
     tiny_b1_res0 = "tiny_b1_res0", w::B1_RES0, w::B1_RES0_BIAS,
@@ -466,10 +532,10 @@ up4x4!(
 );
 
 conv_down!(
-    /// Block 2, level 3 → 4: 14 channels to 16.
+    /// Block 2, level 3 → 4: 22 channels and 9 correlations to 16.
     tiny_b2_down = "tiny_b2_down", w::B2_DOWN, w::B2_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3],
-    out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7, x8: 8],
+    out = [0 => h0: 9, 1 => h1: 10, 2 => h2: 11, 3 => h3: 12]
 );
 conv_res!(
     tiny_b2_res0 = "tiny_b2_res0", w::B2_RES0, w::B2_RES0_BIAS,
@@ -489,10 +555,10 @@ up4x4!(
 );
 
 conv_down!(
-    /// Block 3, level 2 → 3: 14 channels to 16.
+    /// Block 3, level 2 → 3: 22 channels and 9 correlations to 16.
     tiny_b3_down = "tiny_b3_down", w::B3_DOWN, w::B3_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3],
-    out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7, x8: 8],
+    out = [0 => h0: 9, 1 => h1: 10, 2 => h2: 11, 3 => h3: 12]
 );
 conv_res!(
     tiny_b3_res0 = "tiny_b3_res0", w::B3_RES0, w::B3_RES0_BIAS,
