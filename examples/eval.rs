@@ -459,7 +459,7 @@ impl Report {
         print_table(&rows);
     }
 
-    /// Print both tables; with `earlier`, each cell also shows its change.
+    /// Print the tables; with `earlier`, each cell also shows its change.
     fn print(&self, earlier: Option<&Value>) {
         let before_speed = |name: &str| earlier?["micros_per_real_frame"][name].as_f64();
 
