@@ -17,7 +17,7 @@ The layer has two frame-generation models, chosen with `VKFRAMEGEN_MODEL`:
   without it.
 - **`tiny`**: the project's own network (TinyIFNet, 62,356 parameters), trained
   here by distilling RIFE 4.6. Its weights are compiled into the shaders. It
-  follows RIFE's coarse-to-fine design, shrunk to run in about a millisecond:
+  follows RIFE's coarse-to-fine design, shrunk to run in well under a millisecond:
   an 8-channel feature pyramid per real frame, and four blocks that read a
   3×3 local correlation of the two frames' features and estimate two motion
   fields and a blend mask for any timestep. Training code, the model card and
@@ -41,13 +41,13 @@ frames included, on an idle RX 6900 XT (`cargo xtask eval`):
 | x4, t = 1/2 | 27.79 | 29.94  | 30.53 | 30.13                |
 | x4, t = 3/4 | 28.50 | 30.49  | 31.33 | 30.94                |
 
-| GPU time per real frame | x2     | x3      | x4      |
-| ----------------------- | ------ | ------- | ------- |
-| `tiny`                  | 594 µs | 1106 µs | 1631 µs |
-| LSFG                    | 396 µs | 702 µs  | 997 µs  |
-| LSFG, flow scale 0.5    | 284 µs | 521 µs  | 745 µs  |
+| GPU time per real frame | x2     | x3     | x4      |
+| ----------------------- | ------ | ------ | ------- |
+| `tiny`                  | 317 µs | 599 µs | 895 µs  |
+| LSFG                    | 402 µs | 728 µs | 1014 µs |
+| LSFG, flow scale 0.5    | 298 µs | 535 µs | 755 µs  |
 
-`tiny` is 0.8 dB behind LSFG at x2 and takes about 1.5 times its GPU time.
+`tiny` is 0.8 dB behind LSFG at x2 and takes 12 to 21% less GPU time.
 Its advantage is that its network and training are open. These are PSNR
 scores, not a judgement of how motion looks. The weak part of `tiny` is its
 motion estimate: its flow error grows with the speed of the motion (see

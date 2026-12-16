@@ -39,15 +39,15 @@ blend.
 
 ## Model card
 
-|               |                                                                                                                                                                                                                                                             |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Parameters    | 62,356                                                                                                                                                                                                                                                      |
-| Cost at 1080p | 0.15 G multiply-adds per real frame (the encoder), 0.47 G per generated frame (convolutions only)                                                                                                                                                           |
-| Engine time   | GPU time per real frame on an idle RX 6900 XT, generated frames included (`cargo xtask eval`): x2 594 µs, x3 1106 µs, x4 1631 µs (LSFG in the same run: 396, 702, 997 µs; at flow scale 0.5: 284, 521, 745 µs). The previous shape took 348, 664 and 992 µs |
-| Output        | the frame at any time between two real frames (every multiplier)                                                                                                                                                                                            |
-| Training data | 345 windows of five consecutive frames from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8)                                                                                                                                                   |
-| Teacher       | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training                                                                                                                                                                                   |
-| Training      | 3 hours on the RX 6900 XT, 201,488 steps, `--feat 8 --corr 1 --mask-w 0` (`models/result.json` has the log)                                                                                                                                                 |
+|               |                                                                                                                                                                                                                                                            |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Parameters    | 62,356                                                                                                                                                                                                                                                     |
+| Cost at 1080p | 0.15 G multiply-adds per real frame (the encoder), 0.47 G per generated frame (convolutions only)                                                                                                                                                          |
+| Engine time   | GPU time per real frame on an idle RX 6900 XT, generated frames included (`cargo xtask eval`): x2 317 µs, x3 599 µs, x4 895 µs (LSFG in the same run: 402, 728, 1014 µs; at flow scale 0.5: 298, 535, 755 µs). The previous shape took 348, 664 and 992 µs |
+| Output        | the frame at any time between two real frames (every multiplier)                                                                                                                                                                                           |
+| Training data | 345 windows of five consecutive frames from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8)                                                                                                                                                  |
+| Teacher       | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training                                                                                                                                                                                  |
+| Training      | 3 hours on the RX 6900 XT, 201,488 steps, `--feat 8 --corr 1 --mask-w 0` (`models/result.json` has the log)                                                                                                                                                |
 
 Each window gives six training cases (`common.CASES`): the frames 2 apart with
 the one between (x2 at 60 fps), 3 apart with the two between (x3 at 40 fps),
@@ -77,10 +77,10 @@ the PyTorch numbers of training (`models/result.json`) hold at 1080p.
 **LSFG is still ahead on quality**, by 0.23 dB at x2 and 0.26 to 0.46 dB at
 x3 and x4, at full flow scale; `tiny` is within 0.2 dB of RIFE 4.6 at x4's
 t = 1/4 and 0.7 dB at x2. On these windows it beats LSFG at flow scale 0.5 in
-every case (by 0.05 to 0.7 dB), but not on time: the correlation made it
-slower than LSFG at full flow scale (1.5 to 1.6 times its GPU time at every
-multiplier), where the previous shape was a little faster. What it offers
-over LSFG is that it needs no `Lossless.dll` and that its training is open.
+every case (by 0.05 to 0.7 dB), but not on time: LSFG at flow scale 0.5 takes
+6 to 16% less GPU time. Against LSFG at full flow scale `tiny` takes 12 to 21% less
+GPU time at every multiplier. What it offers over LSFG at full flow scale is
+that it is faster, needs no `Lossless.dll` and that its training is open.
 The scores are of one game, the one `tiny` was trained on and LSFG was not.
 
 The previous `tiny`, without encoder or timestep (x2 only, 30 minutes of
@@ -296,9 +296,12 @@ Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
   as many per real frame (0.05 to 0.15 G, from `--feat 8`'s encoder), plus a
   few MB of encoder features at 1080p. The G figures count convolutions only
   (`common.count_macs`), not the correlation's products. The shaders turned
-  out slower than that suggests: through the engine the new shape takes about
-  1.7 times the GPU time of the previous one (see the model card), since the
-  blocks read nine groups of input per tap and the encoder writes two.
+  out slower than that suggests at first: through the engine the new shape
+  took about 1.7 times the GPU time of the previous one, because the compiler
+  kept the tap and input-group loops (weights read from indexed memory) and
+  each output group ran in its own thread, fetching the same inputs again.
+  Unrolling those loops, and computing every output group in one thread at
+  levels 2 to 4, made it faster than the previous shape (see the model card).
 - **Shipped:** `models/tiny.pt` is the 3-hour `--feat 8 --corr 1 --mask-w 0`
   run (201,488 steps, 29.91 dB at x2 on v2's test set). The weights it
   replaced (4 feature channels, no correlation, 28.76 dB there) are in the
