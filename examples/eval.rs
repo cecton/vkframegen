@@ -9,7 +9,11 @@
 //! 48..1072 (the recording's performance overlay strip is left out, as in
 //! training), averaged over the windows. Two baselines frame the scores:
 //! repeating the previous real frame, and the blend of the two real frames
-//! weighted by time.
+//! weighted by time. A second score keeps only the pixels that stay put
+//! through the whole window (every channel within `STATIC_STEPS` steps over
+//! the five frames), where a HUD sits: the full-frame PSNR barely sees them,
+//! since they are few, and a warp that drags them along with the background
+//! loses most there.
 //!
 //! The engine runs as the layer runs it: real frame 0 is fed alone (it only
 //! primes the history), then real frame 1 with its generated frames, which
@@ -67,6 +71,9 @@ const HEIGHT: u32 = 1080;
 const ROWS: std::ops::Range<usize> = 48..1072;
 /// Frames in a window.
 const SPAN: usize = 5;
+/// Largest change of a channel over a window, in 8-bit steps, for its pixel
+/// to count as static.
+const STATIC_STEPS: u8 = 2;
 
 /// A `.npy` array of 8-bit values `[windows, SPAN, HEIGHT, WIDTH, 3]`, read
 /// one window at a time.
@@ -165,29 +172,67 @@ fn scored(frame: &[u8]) -> &[u8] {
     &frame[ROWS.start * row..ROWS.end * row]
 }
 
-fn mse(a: &[u8], b: &[u8]) -> f64 {
+/// Which pixels of the scored rows of `window` are static: no channel moves
+/// by more than `STATIC_STEPS` over its frames.
+fn static_pixels(window: &[Vec<u8>]) -> Vec<bool> {
+    let frames: Vec<&[u8]> = window.iter().map(|f| scored(f)).collect();
+    (0..frames[0].len() / 3)
+        .map(|px| {
+            (3 * px..3 * px + 3).all(|k| {
+                let (lo, hi) = frames
+                    .iter()
+                    .fold((u8::MAX, 0), |(lo, hi), f| (lo.min(f[k]), hi.max(f[k])));
+                hi - lo <= STATIC_STEPS
+            })
+        })
+        .collect()
+}
+
+/// Mean of `err(k)` over the channels `k` of the scored rows, at the pixels
+/// `keep` marks when given; `None` when it marks none.
+fn mean_over(channels: usize, keep: Option<&[bool]>, err: impl Fn(usize) -> f64) -> Option<f64> {
+    let (sum, count) = (0..channels)
+        .filter(|&k| keep.is_none_or(|keep| keep[k / 3]))
+        .fold((0.0, 0usize), |(sum, count), k| (sum + err(k), count + 1));
+    (count > 0).then(|| sum / count as f64)
+}
+
+fn mse(a: &[u8], b: &[u8], keep: Option<&[bool]>) -> Option<f64> {
     let (a, b) = (scored(a), scored(b));
-    let sum: u64 = a
-        .iter()
-        .zip(b)
-        .map(|(&x, &y)| u64::from(x.abs_diff(y)).pow(2))
-        .sum();
-    sum as f64 / a.len() as f64
+    mean_over(a.len(), keep, |k| f64::from(a[k].abs_diff(b[k])).powi(2))
 }
 
 /// MSE of the blend `(1 - t) prev + t next` against `real`.
-fn mse_blend(prev: &[u8], next: &[u8], real: &[u8], t: f32) -> f64 {
+fn mse_blend(prev: &[u8], next: &[u8], real: &[u8], t: f32, keep: Option<&[bool]>) -> Option<f64> {
     let (p, n, r) = (scored(prev), scored(next), scored(real));
-    let sum: f64 = p
-        .iter()
-        .zip(n)
-        .zip(r)
-        .map(|((&p, &n), &r)| {
-            let d = (1.0 - t) * f32::from(p) + t * f32::from(n) - f32::from(r);
-            f64::from(d * d)
-        })
-        .sum();
-    sum / p.len() as f64
+    mean_over(p.len(), keep, |k| {
+        let d = (1.0 - t) * f32::from(p[k]) + t * f32::from(n[k]) - f32::from(r[k]);
+        f64::from(d * d)
+    })
+}
+
+/// Sums of per-window PSNRs, averaged at the end: over every window for the
+/// whole frame, over the windows with a static pixel for the static score.
+#[derive(Default, Clone, Copy)]
+struct Sums {
+    all: f64,
+    still: f64,
+    still_windows: usize,
+}
+
+impl Sums {
+    fn add(&mut self, all: f64, still: Option<f64>) {
+        self.all += psnr_of(all);
+        if let Some(still) = still {
+            self.still += psnr_of(still);
+            self.still_windows += 1;
+        }
+    }
+
+    fn mean(&self, windows: usize) -> (f64, Option<f64>) {
+        let still = (self.still_windows > 0).then(|| self.still / self.still_windows as f64);
+        (self.all / windows as f64, still)
+    }
 }
 
 /// Opaque RGBA texels back to RGB rows.
@@ -219,10 +264,11 @@ impl Config {
     }
 }
 
-/// What one configuration scored: the mean PSNR of each generated frame, and
-/// the GPU time per real frame.
+/// What one configuration scored: the mean PSNR of each generated frame,
+/// over the whole frame and over its static pixels, and the GPU time per
+/// real frame.
 struct Measured {
-    psnr: Vec<f64>,
+    psnr: Vec<(f64, Option<f64>)>,
     micros: f64,
 }
 
@@ -267,9 +313,10 @@ fn measure(
         cmd.begin().expect("begin");
         cmd
     };
-    let mut sums = vec![0.0f64; generated];
+    let mut sums = vec![Sums::default(); generated];
     for &j in windows {
         let w = npy.get(j);
+        let still = static_pixels(&w);
         // real frame 0 only primes the history; frame 1 is the next frame
         // and generates the frames between the two
         let mut cmd = new_cmd();
@@ -289,7 +336,11 @@ fn measure(
         cmd.end().expect("end");
         submit_and_wait(gpu, &mut cmd);
         for (i, buffer) in readbacks.iter().enumerate() {
-            sums[i] += psnr_of(mse(&rgb(&read_back(gpu, buffer)), &w[i + 1]));
+            let frame = rgb(&read_back(gpu, buffer));
+            sums[i].add(
+                mse(&frame, &w[i + 1], None).expect("scored rows"),
+                mse(&frame, &w[i + 1], Some(&still)),
+            );
         }
     }
 
@@ -312,7 +363,7 @@ fn measure(
     let repeats = 3;
     let total: std::time::Duration = (0..repeats).map(|_| run()).sum();
     Ok(Measured {
-        psnr: sums.iter().map(|s| s / windows.len() as f64).collect(),
+        psnr: sums.iter().map(|s| s.mean(windows.len())).collect(),
         micros: total.as_secs_f64() * 1e6 / (repeats as u64 * frames) as f64,
     })
 }
@@ -326,6 +377,13 @@ struct Report {
     /// Rows of the quality table.
     cases: Vec<String>,
     psnr: BTreeMap<(String, String), f64>,
+    /// The same over the static pixels.
+    static_psnr: BTreeMap<(String, String), f64>,
+    /// Windows with at least one static pixel, which the static score
+    /// averages over.
+    static_windows: usize,
+    /// Share of the scored pixels that are static, over all windows.
+    static_share: f64,
     /// Rows of the speed table: `x3 tiny`, µs per real frame.
     speed: Vec<(String, f64)>,
 }
@@ -337,42 +395,73 @@ impl Report {
         }
     }
 
-    fn add_psnr(&mut self, case: &str, method: &str, value: f64) {
+    fn add_psnr(&mut self, case: &str, method: &str, (all, still): (f64, Option<f64>)) {
         if !self.cases.iter().any(|c| c == case) {
             self.cases.push(case.to_owned());
         }
-        self.psnr
-            .insert((case.to_owned(), method.to_owned()), value);
+        let key = (case.to_owned(), method.to_owned());
+        if let Some(still) = still {
+            self.static_psnr.insert(key.clone(), still);
+        }
+        self.psnr.insert(key, all);
     }
 
     fn json(&self) -> Value {
-        let psnr: BTreeMap<&str, BTreeMap<&str, f64>> =
-            self.cases.iter().fold(BTreeMap::new(), |mut acc, c| {
-                let row = acc.entry(c.as_str()).or_default();
-                for m in &self.methods {
-                    if let Some(v) = self.psnr.get(&(c.clone(), m.clone())) {
-                        row.insert(m.as_str(), *v);
+        let table = |psnr: &BTreeMap<(String, String), f64>| {
+            self.cases.iter().fold(
+                BTreeMap::<&str, BTreeMap<&str, f64>>::new(),
+                |mut acc, c| {
+                    let row = acc.entry(c.as_str()).or_default();
+                    for m in &self.methods {
+                        if let Some(v) = psnr.get(&(c.clone(), m.clone())) {
+                            row.insert(m.as_str(), *v);
+                        }
                     }
-                }
-                acc
-            });
+                    acc
+                },
+            )
+        };
         json!({
             "windows": self.windows,
             "cases": self.cases,
             "methods": self.methods,
-            "psnr_db": psnr,
+            "psnr_db": table(&self.psnr),
+            "static_windows": self.static_windows,
+            "static_share": self.static_share,
+            "static_psnr_db": table(&self.static_psnr),
             "micros_per_real_frame": self.speed.iter().cloned().collect::<BTreeMap<_, _>>(),
         })
     }
 
+    /// The table of `psnr` (`key` in the JSON), each cell with its change
+    /// from `earlier` when given.
+    fn print_psnr(
+        &self,
+        psnr: &BTreeMap<(String, String), f64>,
+        key: &str,
+        earlier: Option<&Value>,
+    ) {
+        let mut rows = vec![
+            std::iter::once("case".to_owned())
+                .chain(self.methods.iter().cloned())
+                .collect::<Vec<_>>(),
+        ];
+        for c in &self.cases {
+            let mut row = vec![c.clone()];
+            for m in &self.methods {
+                row.push(match psnr.get(&(c.clone(), m.clone())) {
+                    Some(&v) => cell(v, earlier.and_then(|e| e[key][c][m].as_f64()), 2),
+                    None => "-".to_owned(),
+                });
+            }
+            rows.push(row);
+        }
+        print_table(&rows);
+    }
+
     /// Print both tables; with `earlier`, each cell also shows its change.
     fn print(&self, earlier: Option<&Value>) {
-        let before_psnr = |case: &str, method: &str| earlier?["psnr_db"][case][method].as_f64();
         let before_speed = |name: &str| earlier?["micros_per_real_frame"][name].as_f64();
-        let cell = |now: f64, before: Option<f64>, digits: usize| match before {
-            Some(b) => format!("{now:.digits$} ({:+.digits$})", now - b),
-            None => format!("{now:.digits$}"),
-        };
 
         println!(
             "\nPSNR to the recorded frame, dB, mean over {} windows (higher is better)\n",
@@ -387,22 +476,16 @@ impl Report {
                 e["windows"]
             );
         }
-        let mut rows = vec![
-            std::iter::once("case".to_owned())
-                .chain(self.methods.iter().cloned())
-                .collect::<Vec<_>>(),
-        ];
-        for c in &self.cases {
-            let mut row = vec![c.clone()];
-            for m in &self.methods {
-                row.push(match self.psnr.get(&(c.clone(), m.clone())) {
-                    Some(&v) => cell(v, before_psnr(c, m), 2),
-                    None => "-".to_owned(),
-                });
-            }
-            rows.push(row);
-        }
-        print_table(&rows);
+        self.print_psnr(&self.psnr, "psnr_db", earlier);
+
+        println!(
+            "\nPSNR on the static pixels ({:.1}% of the scored pixels, none moving more \
+             than {STATIC_STEPS} steps over the window), dB, mean over the {} windows \
+             that have any (higher is better)\n",
+            100.0 * self.static_share,
+            self.static_windows
+        );
+        self.print_psnr(&self.static_psnr, "static_psnr_db", earlier);
 
         println!("\nGPU time per real frame, generated frames included, µs (lower is better)\n");
         let mut rows = vec![vec!["configuration".to_owned(), "µs".to_owned()]];
@@ -410,6 +493,14 @@ impl Report {
             rows.push(vec![name.clone(), cell(*v, before_speed(name), 0)]);
         }
         print_table(&rows);
+    }
+}
+
+/// A table cell: `now`, with its change from `before` when given.
+fn cell(now: f64, before: Option<f64>, digits: usize) -> String {
+    match before {
+        Some(b) => format!("{now:.digits$} ({:+.digits$})", now - b),
+        None => format!("{now:.digits$}"),
     }
 }
 
@@ -560,25 +651,38 @@ fn run(args: Args) -> Result<(), String> {
     // the baselines need no device: the frames alone
     report.add_method("repeat");
     report.add_method("blend");
-    let mut repeat = BTreeMap::new();
-    let mut blend = BTreeMap::new();
+    let mut repeat = BTreeMap::<_, Sums>::new();
+    let mut blend = BTreeMap::<_, Sums>::new();
+    let mut static_count = 0usize;
+    let mut scored_count = 0usize;
     for &j in &windows {
         let w = npy.get(j);
+        let still = static_pixels(&w);
+        let count = still.iter().filter(|&&s| s).count();
+        static_count += count;
+        scored_count += still.len();
+        report.static_windows += usize::from(count > 0);
         for &n in &args.multipliers {
             for i in 0..n - 1 {
                 let real = &w[i as usize + 1];
                 let t = (i + 1) as f32 / n as f32;
-                *repeat.entry((n, i)).or_insert(0.0) += psnr_of(mse(&w[0], real));
-                *blend.entry((n, i)).or_insert(0.0) +=
-                    psnr_of(mse_blend(&w[0], &w[n as usize], real, t));
+                repeat.entry((n, i)).or_default().add(
+                    mse(&w[0], real, None).expect("scored rows"),
+                    mse(&w[0], real, Some(&still)),
+                );
+                blend.entry((n, i)).or_default().add(
+                    mse_blend(&w[0], &w[n as usize], real, t, None).expect("scored rows"),
+                    mse_blend(&w[0], &w[n as usize], real, t, Some(&still)),
+                );
             }
         }
     }
+    report.static_share = static_count as f64 / scored_count as f64;
     for (&(n, i), v) in &repeat {
-        report.add_psnr(&case(n, i), "repeat", v / windows.len() as f64);
+        report.add_psnr(&case(n, i), "repeat", v.mean(windows.len()));
     }
     for (&(n, i), v) in &blend {
-        report.add_psnr(&case(n, i), "blend", v / windows.len() as f64);
+        report.add_psnr(&case(n, i), "blend", v.mean(windows.len()));
     }
 
     let mut configs = Vec::new();
