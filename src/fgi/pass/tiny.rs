@@ -45,6 +45,10 @@ const BLOCK_INPUT_GROUPS: [usize; 4] = [8, 9, 9, 9];
 const CORR_AT: [usize; 4] = [5, 6, 6, 6];
 const FLOW_AT: usize = 4;
 const BLOCK_GROUPS: [usize; 4] = [6, 6, 4, 4];
+/// The finest level whose 3×3 convolutions are dispatched one thread per
+/// output group (`z`); finer ones compute every group in one thread. Fixed by
+/// the shaders' `per_group` and `all` modes.
+const PER_GROUP_FROM_LEVEL: usize = 5;
 
 /// Format of every intermediate image (pyramid, features, estimates).
 const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
@@ -138,7 +142,7 @@ fn images(device: &Device, extent: vk::Extent2D, count: usize) -> Result<Vec<Ima
 
 /// One dispatch: its pipeline and set, the images it reads and writes (for
 /// the barriers), and its grid in threads (`z`: one per output group of a
-/// convolution, 1 otherwise).
+/// convolution dispatched per group, 1 otherwise).
 #[derive(Clone)]
 struct Step {
     pipeline: Pipeline,
@@ -230,6 +234,24 @@ impl Builder<'_, '_> {
             threads,
             writes.len() as u32,
         )
+    }
+
+    /// A 3×3 convolution writing at `level`. Its shader's mode is fixed by the
+    /// level, so the dispatch must follow `PER_GROUP_FROM_LEVEL`: one `z` per
+    /// output group from there on, one thread for all groups below it.
+    fn conv3x3(
+        &self,
+        name: &str,
+        level: usize,
+        reads: &[&Image],
+        writes: &[&Image],
+        threads: vk::Extent2D,
+    ) -> Result<Step> {
+        if level >= PER_GROUP_FROM_LEVEL {
+            self.conv(name, reads, writes, threads)
+        } else {
+            self.dispatch(name, None, false, reads, writes, threads, 1)
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -345,9 +367,10 @@ impl Tiny {
                     feature(slot, l - 1)
                 };
                 let tmp: Vec<&Image> = down[l - 2].iter().collect();
-                steps.push(b.conv(&format!("tiny_e{l}_down"), &from, &tmp, extents[l])?);
-                steps.push(b.conv(
+                steps.push(b.conv3x3(&format!("tiny_e{l}_down"), l, &from, &tmp, extents[l])?);
+                steps.push(b.conv3x3(
                     &format!("tiny_e{l}_res"),
+                    l,
                     &tmp,
                     &feature(slot, l),
                     extents[l],
@@ -381,9 +404,27 @@ impl Tiny {
             let corr_out: Vec<&Image> = x[CORR_AT[k]..].iter().collect();
             blocks.push(vec![
                 b.step("tiny_corr", false, &corr_in, &corr_out, at)?,
-                b.conv(&format!("tiny_b{k}_down"), &x_refs, &h_refs, below)?,
-                b.conv(&format!("tiny_b{k}_res0"), &h_refs, &h2_refs, below)?,
-                b.conv(&format!("tiny_b{k}_res1"), &h2_refs, &h_refs, below)?,
+                b.conv3x3(
+                    &format!("tiny_b{k}_down"),
+                    level + 1,
+                    &x_refs,
+                    &h_refs,
+                    below,
+                )?,
+                b.conv3x3(
+                    &format!("tiny_b{k}_res0"),
+                    level + 1,
+                    &h_refs,
+                    &h2_refs,
+                    below,
+                )?,
+                b.conv3x3(
+                    &format!("tiny_b{k}_res1"),
+                    level + 1,
+                    &h2_refs,
+                    &h_refs,
+                    below,
+                )?,
                 b.conv(&format!("tiny_b{k}_up"), &up_reads, &[&flow, &mask], below)?,
             ]);
             estimates.push(estimate.replace((flow, mask)));

@@ -15,11 +15,19 @@
 //! Apart from the passes on the frames' colour (`tiny_pool`, `tiny_e2_down`,
 //! `tiny_blend`), every pass reads and writes images whose four channels hold
 //! four feature channels; a feature map of `4n` channels is `n` images, its
-//! *groups*. A convolution runs one thread per output group (the dispatch's
-//! `z`) and per output pixel, or per input pixel for the transposed
-//! convolution, which writes the 2×2 output pixels above it. The maps are small (level 6 of a
-//! 1080p frame is 30×17, width by height), and a thread computing every group
-//! would leave most of the GPU idle.
+//! *groups*. At levels 2 to 4 (`tiny_e2`–`tiny_e4`, `tiny_b2`, `tiny_b3`) a
+//! 3×3 convolution runs one thread per output pixel computing every output
+//! group, so each input texel it fetches feeds all of them. At levels 5 and
+//! 6 (`tiny_e5`, `tiny_b0`, `tiny_b1`) and in every transposed convolution it
+//! runs one thread per output group (the dispatch's `z`) and per output
+//! pixel, or per input pixel for the transposed convolution, which writes the
+//! 2×2 output pixels above it: those maps are small (level 6 of a 1080p frame
+//! is 30×17, width by height), and a thread computing every group would leave
+//! most of the GPU idle.
+//!
+//! Every loop over taps and input groups is unrolled (`unroll!`), so each
+//! weight index is a constant: a loop the compiler keeps turns the weight
+//! tables into indexed memory and the inputs into a run-time select.
 //!
 //! Level `l` of the pyramid is `1/2^l` of the frame.
 //!
@@ -122,15 +130,37 @@ fn upsample(t: &Tex, s: &Sampler, p: IVec2, scale: f32) -> Vec4 {
     sample_lod(t, s, coarse / size_of(t).as_vec2(), 0.0)
 }
 
+/// Repeats `$body` once per literal, with `$v` bound to it: a loop the
+/// compiler cannot keep.
+macro_rules! unroll {
+    ($v:ident in [$($n:literal),+] $body:block) => {
+        $({
+            let $v = $n;
+            $body
+        })+
+    };
+}
+
 /// `acc += Σ_i w[i] · x[i]`: what the input groups `x` add to one output
 /// group, `w[i]` holding the four columns of input group `i`.
 #[inline(always)]
 fn mac<const I: usize>(acc: &mut Vec4, x: &[Vec4; I], w: &[[Vec4; 4]; I]) {
-    for i in 0..I {
-        let c = &w[i];
-        let v = x[i];
-        *acc += c[0] * v.x + c[1] * v.y + c[2] * v.z + c[3] * v.w;
-    }
+    // the unrolled indices stop at the widest input, a block's nine groups
+    const { assert!(I <= 9) };
+    unroll!(i in [0, 1, 2, 3, 4, 5, 6, 7, 8] {
+        if i < I {
+            let c = &w[i];
+            let v = x[i];
+            *acc += c[0] * v.x + c[1] * v.y + c[2] * v.z + c[3] * v.w;
+        }
+    });
+}
+
+/// Offset of tap `t` of a 3×3 kernel from its centre. Rows outer is the order
+/// `train/export.py` writes the weight tables in, so `t` indexes them.
+#[inline(always)]
+fn tap3(t: usize) -> IVec2 {
+    IVec2::new(t as i32 % 3 - 1, t as i32 / 3 - 1)
 }
 
 #[inline(always)]
@@ -317,10 +347,16 @@ macro_rules! store_group {
     };
 }
 
-/// A stride-2 3×3 convolution entry point, `leaky(conv(x))` at half the
-/// input's resolution, for output group `z`.
-macro_rules! conv_down {
-    ($(#[$doc:meta])* $name:ident = $entry:literal, $weights:path, $bias:path,
+/// A 3×3 convolution entry point, in mode `all` (every output group in one
+/// thread, so each fetched texel feeds all of them) or `per_group` (output
+/// group `z` in its own thread, for maps too small to keep the GPU busy with
+/// one thread per pixel).
+/// `down` is stride 2, `leaky(conv(x))` at half the input's resolution; `res`
+/// is the residual `leaky(conv(x) + x)` (input group `k` and output group `k`
+/// are the same channels).
+macro_rules! conv3x3 {
+    ($mode:ident $kind:ident, $(#[$doc:meta])* $name:ident = $entry:literal,
+     $weights:path, $bias:path,
      in = [$i0:ident : $bi0:tt $(, $i:ident : $bi:tt)*],
      out = [$($k:literal => $o:ident : $bo:tt),+]) => {
         $(#[$doc])*
@@ -331,52 +367,67 @@ macro_rules! conv_down {
             $(#[spirv(descriptor_set = 0, binding = $bo)] $o: &Uav,)+
             #[spirv(global_invocation_id)] id: UVec3,
         ) {
-            let (p, o) = (pixel(id), id.z);
+            let p = pixel(id);
             let size = size_of($i0);
-            if !inside(p, (size + 1) / 2) {
+            if !inside(p, conv3x3!(@out_size $kind, size)) {
                 return;
             }
-            let mut acc = pick!(o, [$($k => $bias[$k]),+]);
-            for t in 0..9 {
-                let q = p * 2 + IVec2::new(t as i32 % 3 - 1, t as i32 / 3 - 1);
-                let x = [fetch($i0, q, size) $(, fetch($i, q, size))*];
-                mac_group!(acc, x, $weights, t, o, [$($k),+]);
-            }
-            store_group!(o, p, leaky(acc), [$($k => $o),+]);
+            conv3x3!(@body $mode $kind, id, p, size, $weights, $bias,
+                [$i0 $(, $i)*], [$($k => $o),+]);
+        }
+    };
+    (@out_size down, $size:ident) => { ($size + 1) / 2 };
+    (@out_size res, $size:ident) => { $size };
+    (@centre down, $p:ident) => { $p * 2 };
+    (@centre res, $p:ident) => { $p };
+    (@body per_group $kind:ident, $id:ident, $p:ident, $size:ident, $weights:path,
+     $bias:path, [$($i:ident),+], [$($k:literal => $o:ident),+]) => {
+        let o = $id.z;
+        let mut acc = pick!(o, [$($k => $bias[$k]),+]);
+        unroll!(t in [0, 1, 2, 3, 4, 5, 6, 7, 8] {
+            let q = conv3x3!(@centre $kind, $p) + tap3(t);
+            let x = [$(fetch($i, q, $size)),+];
+            mac_group!(acc, x, $weights, t, o, [$($k),+]);
+            conv3x3!(@residual_group $kind, acc, x, t, o, [$($k),+]);
+        });
+        store_group!(o, $p, leaky(acc), [$($k => $o),+]);
+    };
+    (@body all $kind:ident, $id:ident, $p:ident, $size:ident, $weights:path,
+     $bias:path, [$($i:ident),+], [$($k:literal => $o:ident),+]) => {
+        let mut acc = [$($bias[$k]),+];
+        unroll!(t in [0, 1, 2, 3, 4, 5, 6, 7, 8] {
+            let q = conv3x3!(@centre $kind, $p) + tap3(t);
+            let x = [$(fetch($i, q, $size)),+];
+            $(mac(&mut acc[$k], &x, &$weights[t][$k]);)+
+            conv3x3!(@residual_all $kind, acc, x, t, [$($k),+]);
+        });
+        $(unsafe { $o.write($p, leaky(acc[$k])) };)+
+    };
+    // the residual is the centre tap's input, already fetched
+    (@residual_group down, $acc:ident, $x:ident, $t:ident, $o:ident, [$($k:literal),+]) => {};
+    (@residual_group res, $acc:ident, $x:ident, $t:ident, $o:ident, [$($k:literal),+]) => {
+        if $t == 4 {
+            $acc += pick!($o, [$($k => $x[$k]),+]);
+        }
+    };
+    (@residual_all down, $acc:ident, $x:ident, $t:ident, [$($k:literal),+]) => {};
+    (@residual_all res, $acc:ident, $x:ident, $t:ident, [$($k:literal),+]) => {
+        if $t == 4 {
+            $($acc[$k] += $x[$k];)+
         }
     };
 }
 
-/// A residual 3×3 convolution entry point, `leaky(conv(x) + x)`, for output
-/// group `z` (input group `k` and output group `k` are the same channels).
+/// A stride-2 3×3 convolution entry point, `leaky(conv(x))` at half the
+/// input's resolution, in mode `all` or `per_group` (see `conv3x3!`).
+macro_rules! conv_down {
+    ($mode:ident, $($rest:tt)*) => { conv3x3!($mode down, $($rest)*); };
+}
+
+/// A residual 3×3 convolution entry point, `leaky(conv(x) + x)`, in mode
+/// `all` or `per_group` (see `conv3x3!`).
 macro_rules! conv_res {
-    ($(#[$doc:meta])* $name:ident = $entry:literal, $weights:path, $bias:path,
-     in = [$i0:ident : $bi0:tt $(, $i:ident : $bi:tt)*],
-     out = [$($k:literal => $o:ident : $bo:tt),+]) => {
-        $(#[$doc])*
-        #[spirv(compute(threads(8, 8, 1), entry_point_name = $entry))]
-        pub fn $name(
-            #[spirv(descriptor_set = 0, binding = $bi0)] $i0: &Tex,
-            $(#[spirv(descriptor_set = 0, binding = $bi)] $i: &Tex,)*
-            $(#[spirv(descriptor_set = 0, binding = $bo)] $o: &Uav,)+
-            #[spirv(global_invocation_id)] id: UVec3,
-        ) {
-            let (p, o) = (pixel(id), id.z);
-            let size = size_of($i0);
-            if !inside(p, size) {
-                return;
-            }
-            let mut acc = pick!(o, [$($k => $bias[$k]),+]);
-            for t in 0..9 {
-                let q = p + IVec2::new(t as i32 % 3 - 1, t as i32 / 3 - 1);
-                let x = [fetch($i0, q, size) $(, fetch($i, q, size))*];
-                mac_group!(acc, x, $weights, t, o, [$($k),+]);
-            }
-            let x = [fetch($i0, p, size) $(, fetch($i, p, size))*];
-            acc += pick!(o, [$($k => x[$k]),+]);
-            store_group!(o, p, leaky(acc), [$($k => $o),+]);
-        }
-    };
+    ($mode:ident, $($rest:tt)*) => { conv3x3!($mode res, $($rest)*); };
 }
 
 /// A transposed 4×4 stride-2 convolution entry point, back to twice the
@@ -411,17 +462,17 @@ macro_rules! up4x4 {
                 return;
             }
             let out_size = size_of_uav($flow);
-            for py in 0..2 {
-                for px in 0..2 {
+            unroll!(py in [0, 1] {
+                unroll!(px in [0, 1] {
                     let mut acc = select(o == 0, $bias[0], $bias[1]);
-                    for j in 0..2 {
-                        for i in 0..2 {
+                    unroll!(j in [0, 1] {
+                        unroll!(i in [0, 1] {
                             let tap = ((2 * j + 1 - py) * 4 + 2 * i + 1 - px) as usize;
                             let q = p + IVec2::new(px - i, py - j);
                             let x = [fetch($i0, q, size) $(, fetch($i, q, size))*];
                             mac_group!(acc, x, $weights, tap, o, [0, 1]);
-                        }
-                    }
+                        });
+                    });
                     let out = p * 2 + IVec2::new(px, py);
                     if inside(out, out_size) {
                         $(
@@ -439,64 +490,75 @@ macro_rules! up4x4 {
                             unsafe { $mask.write(out, Vec4::new(acc.x, 0.0, 0.0, 0.0)) };
                         }
                     }
-                }
-            }
+                });
+            });
         }
     };
 }
 
 conv_down!(
+    all,
     /// Encoder, level 2: from the frame's colour at level 1.
     tiny_e2_down = "tiny_e2_down", w::E2_DOWN, w::E2_DOWN_BIAS,
     in = [x0: 0], out = [0 => h0: 1, 1 => h1: 2]
 );
 conv_res!(
+    all,
     tiny_e2_res = "tiny_e2_res", w::E2_RES, w::E2_RES_BIAS,
     in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 
 conv_down!(
+    all,
     /// Encoder, level 3: from the level-2 features.
     tiny_e3_down = "tiny_e3_down", w::E3_DOWN, w::E3_DOWN_BIAS,
     in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 conv_res!(
+    all,
     tiny_e3_res = "tiny_e3_res", w::E3_RES, w::E3_RES_BIAS,
     in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 
 conv_down!(
+    all,
     /// Encoder, level 4: from the level-3 features.
     tiny_e4_down = "tiny_e4_down", w::E4_DOWN, w::E4_DOWN_BIAS,
     in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 conv_res!(
+    all,
     tiny_e4_res = "tiny_e4_res", w::E4_RES, w::E4_RES_BIAS,
     in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 
 conv_down!(
+    per_group,
     /// Encoder, level 5: from the level-4 features.
     tiny_e5_down = "tiny_e5_down", w::E5_DOWN, w::E5_DOWN_BIAS,
     in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 conv_res!(
+    per_group,
     tiny_e5_res = "tiny_e5_res", w::E5_RES, w::E5_RES_BIAS,
     in = [x0: 0, x1: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 
 conv_down!(
+    per_group,
     /// Block 0, level 5 → 6: 17 channels and 9 correlations to 24.
     tiny_b0_down = "tiny_b0_down", w::B0_DOWN, w::B0_DOWN_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7],
     out = [0 => h0: 8, 1 => h1: 9, 2 => h2: 10, 3 => h3: 11, 4 => h4: 12, 5 => h5: 13]
 );
 conv_res!(
+    per_group,
     tiny_b0_res0 = "tiny_b0_res0", w::B0_RES0, w::B0_RES0_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5],
     out = [0 => h0: 6, 1 => h1: 7, 2 => h2: 8, 3 => h3: 9, 4 => h4: 10, 5 => h5: 11]
 );
 conv_res!(
+    per_group,
     tiny_b0_res1 = "tiny_b0_res1", w::B0_RES1, w::B0_RES1_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5],
     out = [0 => h0: 6, 1 => h1: 7, 2 => h2: 8, 3 => h3: 9, 4 => h4: 10, 5 => h5: 11]
@@ -509,17 +571,20 @@ up4x4!(
 );
 
 conv_down!(
+    per_group,
     /// Block 1, level 4 → 5: 22 channels and 9 correlations to 24.
     tiny_b1_down = "tiny_b1_down", w::B1_DOWN, w::B1_DOWN_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7, x8: 8],
     out = [0 => h0: 9, 1 => h1: 10, 2 => h2: 11, 3 => h3: 12, 4 => h4: 13, 5 => h5: 14]
 );
 conv_res!(
+    per_group,
     tiny_b1_res0 = "tiny_b1_res0", w::B1_RES0, w::B1_RES0_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5],
     out = [0 => h0: 6, 1 => h1: 7, 2 => h2: 8, 3 => h3: 9, 4 => h4: 10, 5 => h5: 11]
 );
 conv_res!(
+    per_group,
     tiny_b1_res1 = "tiny_b1_res1", w::B1_RES1, w::B1_RES1_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5],
     out = [0 => h0: 6, 1 => h1: 7, 2 => h2: 8, 3 => h3: 9, 4 => h4: 10, 5 => h5: 11]
@@ -532,17 +597,20 @@ up4x4!(
 );
 
 conv_down!(
+    all,
     /// Block 2, level 3 → 4: 22 channels and 9 correlations to 16.
     tiny_b2_down = "tiny_b2_down", w::B2_DOWN, w::B2_DOWN_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7, x8: 8],
     out = [0 => h0: 9, 1 => h1: 10, 2 => h2: 11, 3 => h3: 12]
 );
 conv_res!(
+    all,
     tiny_b2_res0 = "tiny_b2_res0", w::B2_RES0, w::B2_RES0_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3],
     out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
 );
 conv_res!(
+    all,
     tiny_b2_res1 = "tiny_b2_res1", w::B2_RES1, w::B2_RES1_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3],
     out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
@@ -555,17 +623,20 @@ up4x4!(
 );
 
 conv_down!(
+    all,
     /// Block 3, level 2 → 3: 22 channels and 9 correlations to 16.
     tiny_b3_down = "tiny_b3_down", w::B3_DOWN, w::B3_DOWN_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7, x8: 8],
     out = [0 => h0: 9, 1 => h1: 10, 2 => h2: 11, 3 => h3: 12]
 );
 conv_res!(
+    all,
     tiny_b3_res0 = "tiny_b3_res0", w::B3_RES0, w::B3_RES0_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3],
     out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
 );
 conv_res!(
+    all,
     tiny_b3_res1 = "tiny_b3_res1", w::B3_RES1, w::B3_RES1_BIAS,
     in = [x0: 0, x1: 1, x2: 2, x3: 3],
     out = [0 => h0: 4, 1 => h1: 5, 2 => h2: 6, 3 => h3: 7]
