@@ -28,12 +28,16 @@ def vec4(v):
 
 
 def spread(weight, base):
-    """A block's input weights (O, I, kh, kw) with the correlation channels
-    moved from `base` to the next group boundary, where the shaders keep them
-    (the channels before `base` already sit where the shaders put them)."""
+    """A block's input weights (O, I, kh, kw) with the correlation channels,
+    from `base` on, where the shaders keep them: the last one in the free
+    channel at `base`, the others from the next group boundary (the channels
+    before `base` already sit where the shaders put them)."""
     gap = groups(base) * 4 - base
-    pad = np.zeros((weight.shape[0], gap, *weight.shape[2:]), np.float32)
-    return np.concatenate([weight[:, :base], pad, weight[:, base:]], 1)
+    corr = weight.shape[1] - base
+    assert gap >= 1 and (corr - 1) % 4 == 0, (base, corr)
+    pad = np.zeros((weight.shape[0], gap - 1, *weight.shape[2:]), np.float32)
+    last = weight[:, base + corr - 1:base + corr]
+    return np.concatenate([weight[:, :base], last, pad, weight[:, base:base + corr - 1]], 1)
 
 
 def taps(weight, transposed):

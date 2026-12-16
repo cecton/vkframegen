@@ -34,15 +34,17 @@ use vk::DescriptorType as D;
 /// levels 2 to 5 its features (`FEATURE_GROUPS` groups of four channels).
 const LEVELS: usize = 5;
 const FEATURE_GROUPS: usize = 2;
-/// Each block's input level, coarse to fine, its input width and its width
-/// in groups of four channels. Fixed by the shaders. An input is both
-/// frames' features, block 0's `t` or the other blocks' motion, mask and `t`,
-/// then three groups of correlation.
+/// Each block's input level, coarse to fine, and its input width in groups
+/// of four channels. Fixed by the shaders. An input is both frames'
+/// features, then block 0's `t` or the other blocks' motion, mask and `t`,
+/// with the correlation's last value in the free channel after `t`; then
+/// two groups of correlation.
 const BLOCK_LEVEL: [usize; 4] = [5, 4, 3, 2];
-const BLOCK_INPUT_GROUPS: [usize; 4] = [8, 9, 9, 9];
-/// Where the correlation groups start in a block's input, and the groups of
-/// its motion and mask-and-`t` images.
+const BLOCK_INPUT_GROUPS: [usize; 4] = [7, 8, 8, 8];
+/// Where the two correlation groups start in a block's input.
 const CORR_AT: [usize; 4] = [5, 6, 6, 6];
+/// The groups of the motion and of the mask and `t` in the input of blocks 1
+/// to 3: `FLOW_AT` and the one after it.
 const FLOW_AT: usize = 4;
 const BLOCK_GROUPS: [usize; 4] = [6, 6, 4, 4];
 /// The finest level whose 3×3 convolutions are dispatched one thread per
@@ -399,7 +401,7 @@ impl Tiny {
             let h_refs: Vec<&Image> = h.iter().collect();
             let h2_refs: Vec<&Image> = h2.iter().collect();
             let (flow, mask) = (image(device, at)?, image(device, at)?);
-            debug_assert_eq!(x.len(), CORR_AT[k] + 3);
+            debug_assert_eq!(x.len(), CORR_AT[k] + 2);
             let mut up_reads = h_refs.clone();
             if k > 0 {
                 up_reads.extend([&x[FLOW_AT], &x[FLOW_AT + 1]]);

@@ -18,11 +18,13 @@ L. The last estimate is upsampled to the frame, where both frames are warped
 and blended. The blocks run once per generated frame, since they depend on
 `t`.
 
-Channel order is the shaders' four-channel groups: block 0 reads
-[a features | b features | t, 0, 0, 0], the others [warped a features |
-warped b features | motion a.xy, b.xy | mask, t, 0, 0]. With `corr` > 0 each
-block also reads its correlation channels after those; the shaders compute
-them for `corr` = 1, `feat` = 8 only (shaders/fgi/src/tiny.rs).
+Channel order: block 0 reads [a features | b features | t], the others
+[warped a features | warped b features | motion a.xy, b.xy | mask, t]; with
+`corr` > 0 each block also reads its correlation channels after those. The
+shaders pack the same channels in four-channel groups, with the last
+correlation channel in the padding after `t` (`train/export.py` moves its
+weights there); they compute the correlation for `corr` = 1, `feat` = 8 only
+(shaders/fgi/src/tiny.rs).
 """
 
 import torch

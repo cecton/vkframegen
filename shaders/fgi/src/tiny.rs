@@ -44,11 +44,13 @@
 //!      and `t` (17 channels in 5 groups); the others both frames' features
 //!      warped by the estimate of the block before, upsampled ×2, then that
 //!      estimate itself and `t` (22 channels in 6 groups: `a` features, `b`
-//!      features, motion `a.xy b.xy`, then mask and `t`). Three groups
-//!      follow: the correlation of the two frames' features over a 3×3
-//!      neighbourhood, as `train/student.py` computes it. A convolution sees
-//!      them after the input's last group, so `train/export.py` moves their
-//!      weights past the padding of the groups before.
+//!      features, motion `a.xy b.xy`, then mask and `t`), with the
+//!      correlation of the two frames' features over a 3×3 neighbourhood, as
+//!      `train/student.py` computes it. Its last value goes in the free
+//!      channel after `t` (block 0's group 4 is `(t, c8, 0, 0)`, the others'
+//!      group 5 `(mask, t, c8, 0)`), its first eight in two groups of their
+//!      own: block 0 takes 7 groups, the others 8. `train/export.py` moves
+//!      the weights of these channels to match.
 //!    - `tiny_b*_down`: a stride-2 3×3 convolution with leaky ReLU, to
 //!      24 channels (blocks 0 and 1) or 16 (blocks 2 and 3) at half the
 //!      block's level.
@@ -144,9 +146,9 @@ macro_rules! unroll {
 /// group, `w[i]` holding the four columns of input group `i`.
 #[inline(always)]
 fn mac<const I: usize>(acc: &mut Vec4, x: &[Vec4; I], w: &[[Vec4; 4]; I]) {
-    // the unrolled indices stop at the widest input, a block's nine groups
-    const { assert!(I <= 9) };
-    unroll!(i in [0, 1, 2, 3, 4, 5, 6, 7, 8] {
+    // the unrolled indices stop at the widest input, a block's eight groups
+    const { assert!(I <= 8) };
+    unroll!(i in [0, 1, 2, 3, 4, 5, 6, 7] {
         if i < I {
             let c = &w[i];
             let v = x[i];
@@ -191,10 +193,10 @@ fn timestamp(cb: &[Vec4; 3]) -> f32 {
 /// The 3×3 local correlation of a block's two feature maps, given `ab(n)`,
 /// both maps at neighbour `n` of the pixel (`[a0, a1, b0, b1]`, zero outside
 /// the image): for each offset `d` in `[-1, 1]²`, `dy` outer and `dx` inner,
-/// the mean over the eight channels of `a(p - d) · b(p + d)`. Nine values in
-/// three groups, the last padded.
+/// the mean over the eight channels of `a(p - d) · b(p + d)`. Nine values:
+/// the first eight in two groups, then the last.
 #[inline(always)]
-fn correlation(ab: impl Fn(IVec2) -> [Vec4; 4]) -> [Vec4; 3] {
+fn correlation(ab: impl Fn(IVec2) -> [Vec4; 4]) -> ([Vec4; 2], f32) {
     let n = [
         ab(IVec2::new(-1, -1)),
         ab(IVec2::new(0, -1)),
@@ -208,15 +210,18 @@ fn correlation(ab: impl Fn(IVec2) -> [Vec4; 4]) -> [Vec4; 3] {
     ];
     // offset `d` = tap `t`; `p - d` is tap `8 - t`
     let c = |t: usize| (n[8 - t][0].dot(n[t][2]) + n[8 - t][1].dot(n[t][3])) * 0.125;
-    [
-        Vec4::new(c(0), c(1), c(2), c(3)),
-        Vec4::new(c(4), c(5), c(6), c(7)),
-        Vec4::new(c(8), 0.0, 0.0, 0.0),
-    ]
+    (
+        [
+            Vec4::new(c(0), c(1), c(2), c(3)),
+            Vec4::new(c(4), c(5), c(6), c(7)),
+        ],
+        c(8),
+    )
 }
 
 /// Input of block 0: both frames' features at level 5 (two groups each),
-/// then `t`, then their correlation (`correlation`).
+/// then `(t, c8, 0, 0)`, then their correlation's first eight values
+/// (`correlation`).
 #[spirv(compute(threads(8, 8, 1), entry_point_name = "tiny_prep0"))]
 pub fn tiny_prep0(
     #[spirv(uniform, descriptor_set = 0, binding = 0)] cb: &[Vec4; 3],
@@ -231,7 +236,6 @@ pub fn tiny_prep0(
     #[spirv(descriptor_set = 0, binding = 9)] x4: &Uav,
     #[spirv(descriptor_set = 0, binding = 10)] c0: &Uav,
     #[spirv(descriptor_set = 0, binding = 11)] c1: &Uav,
-    #[spirv(descriptor_set = 0, binding = 12)] c2: &Uav,
     #[spirv(global_invocation_id)] id: UVec3,
 ) {
     let p = pixel(id);
@@ -249,16 +253,15 @@ pub fn tiny_prep0(
         ]
     };
     let x = ab(IVec2::ZERO);
-    let c = correlation(ab);
+    let (c, c8) = correlation(ab);
     unsafe {
         x0.write(p, x[0]);
         x1.write(p, x[1]);
         x2.write(p, x[2]);
         x3.write(p, x[3]);
-        x4.write(p, Vec4::new(timestamp(cb), 0.0, 0.0, 0.0));
+        x4.write(p, Vec4::new(timestamp(cb), c8, 0.0, 0.0));
         c0.write(p, c[0]);
         c1.write(p, c[1]);
-        c2.write(p, c[2]);
     }
 }
 
@@ -266,7 +269,7 @@ pub fn tiny_prep0(
 /// upsampled ×2 (motion in pixels doubles), both frames' features warped by
 /// it (two groups each), the estimate itself and `t`, then the warped
 /// features' correlation (`correlation`): (warped a, warped b, motion
-/// a.xy b.xy, (mask, t, 0, 0), correlation). Each neighbour the correlation
+/// a.xy b.xy, (mask, t, c8, 0), c0–c7). Each neighbour the correlation
 /// reads is warped here by its own motion, so no pass waits on another to
 /// store the warped features first.
 #[spirv(compute(threads(8, 8, 1), entry_point_name = "tiny_prep"))]
@@ -287,7 +290,6 @@ pub fn tiny_prep(
     #[spirv(descriptor_set = 0, binding = 13)] x5: &Uav,
     #[spirv(descriptor_set = 0, binding = 14)] c0: &Uav,
     #[spirv(descriptor_set = 0, binding = 15)] c1: &Uav,
-    #[spirv(descriptor_set = 0, binding = 16)] c2: &Uav,
     #[spirv(global_invocation_id)] id: UVec3,
 ) {
     let p = pixel(id);
@@ -316,7 +318,7 @@ pub fn tiny_prep(
         ]
     };
     let x = ab(IVec2::ZERO);
-    let c = correlation(ab);
+    let (c, c8) = correlation(ab);
     let m = upsample(mask, s, p, 2.0).x;
     unsafe {
         x0.write(p, x[0]);
@@ -324,10 +326,9 @@ pub fn tiny_prep(
         x2.write(p, x[2]);
         x3.write(p, x[3]);
         x4.write(p, motion(p));
-        x5.write(p, Vec4::new(m, timestamp(cb), 0.0, 0.0));
+        x5.write(p, Vec4::new(m, timestamp(cb), c8, 0.0));
         c0.write(p, c[0]);
         c1.write(p, c[1]);
-        c2.write(p, c[2]);
     }
 }
 
@@ -588,8 +589,8 @@ conv_down!(
     per_group,
     /// Block 0, level 5 → 6: 17 channels and 9 correlations to 24.
     tiny_b0_down = "tiny_b0_down", w::B0_DOWN, w::B0_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7],
-    out = [0 => h0: 8, 1 => h1: 9, 2 => h2: 10, 3 => h3: 11, 4 => h4: 12, 5 => h5: 13]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6],
+    out = [0 => h0: 7, 1 => h1: 8, 2 => h2: 9, 3 => h3: 10, 4 => h4: 11, 5 => h5: 12]
 );
 conv_res!(
     per_group,
@@ -614,8 +615,8 @@ conv_down!(
     per_group,
     /// Block 1, level 4 → 5: 22 channels and 9 correlations to 24.
     tiny_b1_down = "tiny_b1_down", w::B1_DOWN, w::B1_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7, x8: 8],
-    out = [0 => h0: 9, 1 => h1: 10, 2 => h2: 11, 3 => h3: 12, 4 => h4: 13, 5 => h5: 14]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7],
+    out = [0 => h0: 8, 1 => h1: 9, 2 => h2: 10, 3 => h3: 11, 4 => h4: 12, 5 => h5: 13]
 );
 conv_res!(
     per_group,
@@ -640,8 +641,8 @@ conv_down!(
     all,
     /// Block 2, level 3 → 4: 22 channels and 9 correlations to 16.
     tiny_b2_down = "tiny_b2_down", w::B2_DOWN, w::B2_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7, x8: 8],
-    out = [0 => h0: 9, 1 => h1: 10, 2 => h2: 11, 3 => h3: 12]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7],
+    out = [0 => h0: 8, 1 => h1: 9, 2 => h2: 10, 3 => h3: 11]
 );
 conv_res!(
     all,
@@ -666,8 +667,8 @@ conv_down!(
     all,
     /// Block 3, level 2 → 3: 22 channels and 9 correlations to 16.
     tiny_b3_down = "tiny_b3_down", w::B3_DOWN, w::B3_DOWN_BIAS,
-    in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7, x8: 8],
-    out = [0 => h0: 9, 1 => h1: 10, 2 => h2: 11, 3 => h3: 12]
+    in = [x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7],
+    out = [0 => h0: 8, 1 => h1: 9, 2 => h2: 10, 3 => h3: 11]
 );
 conv_res!(
     all,
