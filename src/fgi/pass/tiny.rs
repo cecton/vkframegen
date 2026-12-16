@@ -64,15 +64,14 @@ pub(crate) fn tiny_shader_table(name: &str) -> Option<Vec<(usize, vk::Descriptor
         "tiny_prep0" => vec![
             (1, D::UNIFORM_BUFFER),
             (4, D::SAMPLED_IMAGE),
-            (5, D::STORAGE_IMAGE),
+            (BLOCK_INPUT_GROUPS[0], D::STORAGE_IMAGE),
         ],
         "tiny_prep" => vec![
             (1, D::UNIFORM_BUFFER),
             (1, D::SAMPLER),
             (6, D::SAMPLED_IMAGE),
-            (6, D::STORAGE_IMAGE),
+            (BLOCK_INPUT_GROUPS[1], D::STORAGE_IMAGE),
         ],
-        "tiny_corr" => vec![(4, D::SAMPLED_IMAGE), (3, D::STORAGE_IMAGE)],
         "tiny_blend" => vec![
             (1, D::SAMPLER),
             (4, D::SAMPLED_IMAGE),
@@ -405,10 +404,7 @@ impl Tiny {
             if k > 0 {
                 up_reads.extend([&x[FLOW_AT], &x[FLOW_AT + 1]]);
             }
-            let corr_in: Vec<&Image> = x[..4].iter().collect();
-            let corr_out: Vec<&Image> = x[CORR_AT[k]..].iter().collect();
             blocks.push(vec![
-                b.step("tiny_corr", false, &corr_in, &corr_out, at)?,
                 b.conv3x3(
                     &format!("tiny_b{k}_down"),
                     level + 1,
@@ -448,7 +444,7 @@ impl Tiny {
             let cb = vk.resources.get_buffer(device, timestamp, false, false)?;
             let mut prep = Vec::with_capacity(BLOCK_LEVEL.len());
             for (k, &level) in BLOCK_LEVEL.iter().enumerate() {
-                let x_refs: Vec<&Image> = inputs[k][..CORR_AT[k]].iter().collect();
+                let x_refs: Vec<&Image> = inputs[k].iter().collect();
                 let prep_for = |fc: usize| {
                     let mut reads = feature((fc + 1) % 2, level);
                     reads.extend(feature(fc % 2, level));

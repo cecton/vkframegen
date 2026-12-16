@@ -44,12 +44,11 @@
 //!      and `t` (17 channels in 5 groups); the others both frames' features
 //!      warped by the estimate of the block before, upsampled ×2, then that
 //!      estimate itself and `t` (22 channels in 6 groups: `a` features, `b`
-//!      features, motion `a.xy b.xy`, then mask and `t`).
-//!    - `tiny_corr` adds three groups: the correlation of the two frames'
-//!      features over a 3×3 neighbourhood, as `train/student.py` computes it.
-//!      A convolution sees them after the input's last group, so
-//!      `train/export.py` moves their weights past the padding of the
-//!      groups before.
+//!      features, motion `a.xy b.xy`, then mask and `t`). Three groups
+//!      follow: the correlation of the two frames' features over a 3×3
+//!      neighbourhood, as `train/student.py` computes it. A convolution sees
+//!      them after the input's last group, so `train/export.py` moves their
+//!      weights past the padding of the groups before.
 //!    - `tiny_b*_down`: a stride-2 3×3 convolution with leaky ReLU, to
 //!      24 channels (blocks 0 and 1) or 16 (blocks 2 and 3) at half the
 //!      block's level.
@@ -189,8 +188,35 @@ fn timestamp(cb: &[Vec4; 3]) -> f32 {
     cb[1].w
 }
 
+/// The 3×3 local correlation of a block's two feature maps, given `ab(n)`,
+/// both maps at neighbour `n` of the pixel (`[a0, a1, b0, b1]`, zero outside
+/// the image): for each offset `d` in `[-1, 1]²`, `dy` outer and `dx` inner,
+/// the mean over the eight channels of `a(p - d) · b(p + d)`. Nine values in
+/// three groups, the last padded.
+#[inline(always)]
+fn correlation(ab: impl Fn(IVec2) -> [Vec4; 4]) -> [Vec4; 3] {
+    let n = [
+        ab(IVec2::new(-1, -1)),
+        ab(IVec2::new(0, -1)),
+        ab(IVec2::new(1, -1)),
+        ab(IVec2::new(-1, 0)),
+        ab(IVec2::new(0, 0)),
+        ab(IVec2::new(1, 0)),
+        ab(IVec2::new(-1, 1)),
+        ab(IVec2::new(0, 1)),
+        ab(IVec2::new(1, 1)),
+    ];
+    // offset `d` = tap `t`; `p - d` is tap `8 - t`
+    let c = |t: usize| (n[8 - t][0].dot(n[t][2]) + n[8 - t][1].dot(n[t][3])) * 0.125;
+    [
+        Vec4::new(c(0), c(1), c(2), c(3)),
+        Vec4::new(c(4), c(5), c(6), c(7)),
+        Vec4::new(c(8), 0.0, 0.0, 0.0),
+    ]
+}
+
 /// Input of block 0: both frames' features at level 5 (two groups each),
-/// then `t`.
+/// then `t`, then their correlation (`correlation`).
 #[spirv(compute(threads(8, 8, 1), entry_point_name = "tiny_prep0"))]
 pub fn tiny_prep0(
     #[spirv(uniform, descriptor_set = 0, binding = 0)] cb: &[Vec4; 3],
@@ -203,6 +229,9 @@ pub fn tiny_prep0(
     #[spirv(descriptor_set = 0, binding = 7)] x2: &Uav,
     #[spirv(descriptor_set = 0, binding = 8)] x3: &Uav,
     #[spirv(descriptor_set = 0, binding = 9)] x4: &Uav,
+    #[spirv(descriptor_set = 0, binding = 10)] c0: &Uav,
+    #[spirv(descriptor_set = 0, binding = 11)] c1: &Uav,
+    #[spirv(descriptor_set = 0, binding = 12)] c2: &Uav,
     #[spirv(global_invocation_id)] id: UVec3,
 ) {
     let p = pixel(id);
@@ -210,19 +239,36 @@ pub fn tiny_prep0(
     if !inside(p, size) {
         return;
     }
+    let ab = |d: IVec2| {
+        let q = p + d;
+        [
+            fetch(a0, q, size),
+            fetch(a1, q, size),
+            fetch(b0, q, size),
+            fetch(b1, q, size),
+        ]
+    };
+    let x = ab(IVec2::ZERO);
+    let c = correlation(ab);
     unsafe {
-        x0.write(p, fetch(a0, p, size));
-        x1.write(p, fetch(a1, p, size));
-        x2.write(p, fetch(b0, p, size));
-        x3.write(p, fetch(b1, p, size));
+        x0.write(p, x[0]);
+        x1.write(p, x[1]);
+        x2.write(p, x[2]);
+        x3.write(p, x[3]);
         x4.write(p, Vec4::new(timestamp(cb), 0.0, 0.0, 0.0));
+        c0.write(p, c[0]);
+        c1.write(p, c[1]);
+        c2.write(p, c[2]);
     }
 }
 
-/// Input of blocks 1 to 3 at their level, before the correlation: the
-/// estimate of the block before, upsampled ×2 (motion in pixels doubles),
-/// both frames' features warped by it (two groups each), the estimate itself
-/// and `t`: (warped a, warped b, motion a.xy b.xy, (mask, t, 0, 0)).
+/// Input of blocks 1 to 3 at their level: the estimate of the block before,
+/// upsampled ×2 (motion in pixels doubles), both frames' features warped by
+/// it (two groups each), the estimate itself and `t`, then the warped
+/// features' correlation (`correlation`): (warped a, warped b, motion
+/// a.xy b.xy, (mask, t, 0, 0), correlation). Each neighbour the correlation
+/// reads is warped here by its own motion, so no pass waits on another to
+/// store the warped features first.
 #[spirv(compute(threads(8, 8, 1), entry_point_name = "tiny_prep"))]
 pub fn tiny_prep(
     #[spirv(uniform, descriptor_set = 0, binding = 0)] cb: &[Vec4; 3],
@@ -239,6 +285,9 @@ pub fn tiny_prep(
     #[spirv(descriptor_set = 0, binding = 11)] x3: &Uav,
     #[spirv(descriptor_set = 0, binding = 12)] x4: &Uav,
     #[spirv(descriptor_set = 0, binding = 13)] x5: &Uav,
+    #[spirv(descriptor_set = 0, binding = 14)] c0: &Uav,
+    #[spirv(descriptor_set = 0, binding = 15)] c1: &Uav,
+    #[spirv(descriptor_set = 0, binding = 16)] c2: &Uav,
     #[spirv(global_invocation_id)] id: UVec3,
 ) {
     let p = pixel(id);
@@ -246,62 +295,39 @@ pub fn tiny_prep(
     if !inside(p, size) {
         return;
     }
-    let f = upsample(flow, s, p, 2.0) * 2.0;
-    let m = upsample(mask, s, p, 2.0).x;
-    let at = p.as_vec2() + Vec2::new(f.x, f.y);
-    let bt = p.as_vec2() + Vec2::new(f.z, f.w);
-    unsafe {
-        x0.write(p, sample_px(a0, s, at, size));
-        x1.write(p, sample_px(a1, s, at, size));
-        x2.write(p, sample_px(b0, s, bt, size));
-        x3.write(p, sample_px(b1, s, bt, size));
-        x4.write(p, f);
-        x5.write(p, Vec4::new(m, timestamp(cb), 0.0, 0.0));
-    }
-}
-
-/// The 3×3 local correlation of a block's two feature maps (the first four
-/// groups of its input, zero outside the image): for each offset `d` in
-/// `[-1, 1]²`, `dy` outer and `dx` inner, the mean over the eight channels of
-/// `a(p - d) · b(p + d)`. Nine values in three groups, the last padded.
-#[spirv(compute(threads(8, 8, 1), entry_point_name = "tiny_corr"))]
-pub fn tiny_corr(
-    #[spirv(descriptor_set = 0, binding = 0)] a0: &Tex,
-    #[spirv(descriptor_set = 0, binding = 1)] a1: &Tex,
-    #[spirv(descriptor_set = 0, binding = 2)] b0: &Tex,
-    #[spirv(descriptor_set = 0, binding = 3)] b1: &Tex,
-    #[spirv(descriptor_set = 0, binding = 4)] c0: &Uav,
-    #[spirv(descriptor_set = 0, binding = 5)] c1: &Uav,
-    #[spirv(descriptor_set = 0, binding = 6)] c2: &Uav,
-    #[spirv(global_invocation_id)] id: UVec3,
-) {
-    let p = pixel(id);
-    let size = size_of(a0);
-    if !inside(p, size) {
-        return;
-    }
-    let at = |n: i32| {
-        let d = IVec2::new(n % 3 - 1, n / 3 - 1);
-        let (qa, qb) = (p - d, p + d);
-        let dot = fetch(a0, qa, size).dot(fetch(b0, qb, size))
-            + fetch(a1, qa, size).dot(fetch(b1, qb, size));
-        dot * 0.125
+    let motion = |q: IVec2| upsample(flow, s, q, 2.0) * 2.0;
+    let ab = |d: IVec2| {
+        let q = p + d;
+        let f = motion(q);
+        let at = q.as_vec2() + Vec2::new(f.x, f.y);
+        let bt = q.as_vec2() + Vec2::new(f.z, f.w);
+        let x = [
+            sample_px(a0, s, at, size),
+            sample_px(a1, s, at, size),
+            sample_px(b0, s, bt, size),
+            sample_px(b1, s, bt, size),
+        ];
+        let keep = inside(q, size);
+        [
+            select(keep, x[0], Vec4::ZERO),
+            select(keep, x[1], Vec4::ZERO),
+            select(keep, x[2], Vec4::ZERO),
+            select(keep, x[3], Vec4::ZERO),
+        ]
     };
-    let c = [
-        at(0),
-        at(1),
-        at(2),
-        at(3),
-        at(4),
-        at(5),
-        at(6),
-        at(7),
-        at(8),
-    ];
+    let x = ab(IVec2::ZERO);
+    let c = correlation(ab);
+    let m = upsample(mask, s, p, 2.0).x;
     unsafe {
-        c0.write(p, Vec4::new(c[0], c[1], c[2], c[3]));
-        c1.write(p, Vec4::new(c[4], c[5], c[6], c[7]));
-        c2.write(p, Vec4::new(c[8], 0.0, 0.0, 0.0));
+        x0.write(p, x[0]);
+        x1.write(p, x[1]);
+        x2.write(p, x[2]);
+        x3.write(p, x[3]);
+        x4.write(p, motion(p));
+        x5.write(p, Vec4::new(m, timestamp(cb), 0.0, 0.0));
+        c0.write(p, c[0]);
+        c1.write(p, c[1]);
+        c2.write(p, c[2]);
     }
 }
 
