@@ -6,10 +6,12 @@ window, plus fixture.json.
 frames between them, which x4 generates at times 1/4, 1/2 and 3/4.
 `torch_i` is the PyTorch model's frame at time i/4 from `prev` to `next`,
 `torch_rev_i` its frame at time i/4 from `next` back to `prev`, both rounded
-to 8 bits; the `tiny_parity` test runs the engine's shaders on the same
-frames, in both directions, and compares. The crop is a multiple of 64 on
-both sides, so every pyramid level halves exactly and PyTorch and the
-shaders see the same sizes.
+to 8 bits; `torch_fs2_i` and `torch_fs2_rev_i` the same at flow scale 0.5
+(the network on both frames reduced twice, its flow upsampled x8 to warp the
+full frames). The `tiny_parity` test runs the engine's shaders on the same
+frames, in both directions, and compares. The crop is a multiple of 128 on
+both sides, so every pyramid level halves exactly at both flow scales and
+PyTorch and the shaders see the same sizes.
 
 usage: fixture.py [--root DIR] [MODEL.pt]
 """
@@ -70,14 +72,15 @@ def main():
     images = {"prev": crop[0], "next": crop[4]}
     meta = {"width": W, "height": H, "source": f"test window {j}, rows {y}-{y + H}, columns {x}-{x + W}"}
     for i in (1, 2, 3):
-        with torch.no_grad():
-            fwd = model(t[0:1], t[4:5], i / 4)[0][0]
-            rev = model(t[4:5], t[0:1], i / 4)[0][0]
         images[f"real_{i}"] = crop[i]
-        images[f"torch_{i}"] = u8(fwd)
-        images[f"torch_rev_{i}"] = u8(rev)
-        meta[f"psnr_torch_{i}"] = round(psnr(fwd, t[i]), 3)
-        meta[f"psnr_torch_rev_{i}"] = round(psnr(rev, t[4 - i]), 3)
+        for scale, tag in ((1, ""), (2, "fs2_")):
+            with torch.no_grad():
+                fwd = model(t[0:1], t[4:5], i / 4, scale)[0][0]
+                rev = model(t[4:5], t[0:1], i / 4, scale)[0][0]
+            images[f"torch_{tag}{i}"] = u8(fwd)
+            images[f"torch_{tag}rev_{i}"] = u8(rev)
+            meta[f"psnr_torch_{tag}{i}"] = round(psnr(fwd, t[i]), 3)
+            meta[f"psnr_torch_{tag}rev_{i}"] = round(psnr(rev, t[4 - i]), 3)
         meta[f"psnr_blend_{i}"] = round(psnr((1 - i / 4) * t[0] + i / 4 * t[4], t[i]), 3)
     for name, img in images.items():
         (OUT / f"{name}.rgb").write_bytes(img.tobytes())

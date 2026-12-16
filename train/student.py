@@ -132,8 +132,14 @@ class TinyIFNet(nn.Module):
                 out.append((sa * sb).mean(1, keepdim=True))
         return out
 
-    def forward(self, a, b, t=0.5):
-        fa, fb = self.encoder(a), self.encoder(b)
+    def forward(self, a, b, t=0.5, scale=1):
+        """`scale`: run the network on both frames reduced `scale` times by a
+        box filter (a power of two, the engine's flow scale) and warp the
+        full frames."""
+        if scale > 1:
+            fa, fb = self.encoder(F.avg_pool2d(a, scale)), self.encoder(F.avg_pool2d(b, scale))
+        else:
+            fa, fb = self.encoder(a), self.encoder(b)
         flow = mask = prev = None
         for block, level in zip(self.blocks, self.levels):
             tt = _plane(t, fa[level])
@@ -148,7 +154,7 @@ class TinyIFNet(nn.Module):
                 df, dm = block(x)
                 flow, mask = flow + df, mask + dm
             prev = level
-        k = 2 ** prev  # the flow is in pixels of level `prev`
+        k = 2 ** prev * scale  # the flow is in pixels of level `prev`
         flow = F.interpolate(flow, scale_factor=k, mode="bilinear", align_corners=False) * k
         m = torch.sigmoid(F.interpolate(mask, scale_factor=k, mode="bilinear", align_corners=False))
         return m * warp(a, flow[:, :2]) + (1 - m) * warp(b, flow[:, 2:]), flow, m

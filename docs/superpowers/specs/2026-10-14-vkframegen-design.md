@@ -92,6 +92,12 @@ crate `shaders/fgi` into one SPIR-V module per entry point under `src/shaders/`
   once into a feature pyramid and keeps the last two frames' features; the
   blocks take the pass timestamp and a local correlation of the two frames'
   features (computed by `tiny_prep*`), so it generates at every multiplier.
+  At flow scale 0.5 or 0.25 the whole network runs on the frame reduced 2 or
+  4 times (the engine snaps the configured scale to the nearest of 1, 0.5 and
+  0.25 at initialization, since the network was trained on an exact
+  box-filtered pyramid): `tiny_e2_down` averages `2k×2k` texels of the frame
+  for its level 1 and `tiny_blend` upsamples the flow `×4k`, `k` the
+  constant buffer's `resolution_inv_scale`.
 
 Nothing is translated at app runtime.
 
@@ -219,7 +225,7 @@ Env vars (exact, final):
 | `VKFRAMEGEN_DISABLE`    | `1` = force inert regardless of the layer being loaded (escape hatch)            |
 | `VKFRAMEGEN_LOG`        | log destination path (optional; stderr otherwise)                                |
 | `VKFRAMEGEN_LOG_LEVEL`  | `trace/debug/info/warn/error` (default `info`)                                   |
-| `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0 (`lsfg` only)                                        |
+| `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0 (`tiny`: the nearest of 1.0, 0.5 and 0.25)           |
 | `VKFRAMEGEN_HDR`        | `1` = R8G8B8A8_UNORM path, default off (R16G16B16A16 SFLOAT)                     |
 | `VKFRAMEGEN_MODEL`      | `lsfg` (default) or `tiny`                                                       |
 | `VKFRAMEGEN_MULTIPLIER` | integer 1–4, default 2: frames presented per real frame; 1 = present pacing only |
@@ -286,11 +292,11 @@ There is no CI; checks run locally (details in AGENTS.md):
 - GPU integration tests, skipped without a device (`VKFRAMEGEN_REQUIRE_GPU=1`
   turns the skips into failures): `shader_parity` (every shipped `lsfg` module
   against its reference blob), `tiny_parity` (the `tiny` chain against
-  PyTorch, x4 over two real frames), `engine_throughput` (frame-time ceiling).
+  PyTorch, x4 over two real frames, at flow scale 1 and 0.5), `engine_throughput` (frame-time ceiling).
 - `cargo bench`: engine, present path (paced and unpaced) and hook helpers.
 - `cargo xtask eval` (`examples/eval.rs`): the quality (PSNR to the recorded
   frames of the held-out windows, next to repeat-previous and blend
-  baselines) and speed of `lsfg` (at each flow scale) and `tiny` at
+  baselines) and speed of `lsfg` and `tiny` (at each flow scale) at
   multipliers 2 to 4, through the engine's chains; JSON output and a
   comparison with an earlier run. It needs a device and the dataset of
   `train/dataset.py`.

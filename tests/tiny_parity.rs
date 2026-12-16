@@ -9,7 +9,9 @@
 //! `next`. Frame 1 brings `prev` again as the new frame: it encodes it into
 //! the other feature slot, reuses the features frame 0 encoded for `next`,
 //! and generates the three frames from `next` back to `prev`. That covers
-//! both frame parities, the feature slots and the pass timestamps.
+//! both frame parities, the feature slots and the pass timestamps. It runs
+//! at flow scale 1 and 0.5 (the network on both frames reduced twice), each
+//! against PyTorch's frames at that scale.
 //!
 //! The shaders keep their intermediates in fp16 where PyTorch computes in
 //! fp32, and the driver may fuse multiply-adds, so the two cannot agree bit
@@ -47,8 +49,9 @@ const GENERATED: usize = 3;
 
 /// Mean |engine - PyTorch| over every channel, in 8-bit steps. fp16
 /// rounding of the intermediates leaves well under one step on average
-/// (0.03 to 0.04 on the reference GPU, over the six generated frames);
-/// scaling the first encoder's weights by 0.9 moves it to 0.4 to 0.6 steps.
+/// (0.03 to 0.05 on the reference GPU, over the six generated frames at
+/// each flow scale); scaling the first encoder's weights by 0.9 moves it to
+/// 0.4 to 0.6 steps.
 const MEAN_STEPS: f64 = 0.25;
 /// Share of channels allowed more than `TAIL_STEPS` apart: a flow that
 /// rounds differently can move a sharp edge by a fraction of a pixel, which
@@ -155,8 +158,9 @@ fn compare(name: &str, engine: &[u8], torch: &[u8], real: &[u8]) -> Option<Strin
     }
 }
 
-#[test]
-fn engine_matches_pytorch() {
+/// Run the chain at the engine's flow scale `flow_scale` and compare with
+/// PyTorch's frames `torch_{tag}*`.
+fn engine_matches_pytorch(flow_scale: f32, tag: &str) {
     let Some(gpu) = Gpu::open() else {
         require_gpu::skip("tiny parity skipped: no usable Vulkan device");
         return;
@@ -164,13 +168,13 @@ fn engine_matches_pytorch() {
     let (prev, next) = (read("prev"), read("next"));
 
     let shaders = ShaderPool::new();
-    let resources = ResourcePool::new(false, 1.0);
+    let resources = ResourcePool::new(false, flow_scale);
     let ctx = EngineCtx {
         device: gpu.device.clone(),
         command_pool: gpu.command_pool.clone(),
         descriptor_pool: gpu.descriptor_pool.clone(),
         generation_count: GENERATED as u64,
-        flow_scale: 1.0,
+        flow_scale,
         is_hdr: false,
         model: Model::Tiny,
         shaders: &shaders,
@@ -196,15 +200,15 @@ fn engine_matches_pytorch() {
         let real_back = read(&format!("real_{}", GENERATED + 1 - i));
         let cases = [
             (
-                format!("frame 0, t = {i}/4"),
+                format!("{tag}frame 0, t = {i}/4"),
                 &forward[i - 1],
-                read(&format!("torch_{i}")),
+                read(&format!("torch_{tag}{i}")),
                 real,
             ),
             (
-                format!("frame 1, t = {i}/4"),
+                format!("{tag}frame 1, t = {i}/4"),
                 &backward[i - 1],
-                read(&format!("torch_rev_{i}")),
+                read(&format!("torch_{tag}rev_{i}")),
                 real_back,
             ),
         ];
@@ -213,4 +217,14 @@ fn engine_matches_pytorch() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn engine_matches_pytorch_at_flow_scale_1() {
+    engine_matches_pytorch(1.0, "");
+}
+
+#[test]
+fn engine_matches_pytorch_at_flow_scale_half() {
+    engine_matches_pytorch(2.0, "fs2_");
 }

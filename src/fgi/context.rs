@@ -548,6 +548,18 @@ fn build_state(
     let device = Device::new(instance.clone(), device_uuid)?;
     let command_pool = CommandPool::new(&device)?;
     let descriptor_pool = DescriptorPool::new(&device)?;
+    let flow_scale = match model {
+        Model::Lsfg => flow_scale,
+        Model::Tiny => {
+            let snapped = crate::fgi::pass::tiny::snap_flow_scale(flow_scale);
+            crate::log_info!(
+                "fgi: tiny flow scale {} (configured {})",
+                1.0 / snapped,
+                1.0 / flow_scale
+            );
+            snapped
+        }
+    };
     let resources = ResourcePool::new(hdr, flow_scale);
     let shaders = ShaderPool::new();
 

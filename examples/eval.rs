@@ -35,6 +35,7 @@ use vkframegen::fgi::core::buffer::Buffer;
 use vkframegen::fgi::core::commandbuffer::CommandBuffer;
 use vkframegen::fgi::core::image::Image;
 use vkframegen::fgi::pass::EngineCtx;
+use vkframegen::fgi::pass::tiny::snap_flow_scale;
 use vkframegen::fgi::pool::resource::ResourcePool;
 use vkframegen::fgi::pool::shader::ShaderPool;
 
@@ -54,7 +55,8 @@ const USAGE: &str = "usage: eval [--root DIR] [--windows N] [--models lsfg,tiny]
   --windows N         score N windows spread over the file (default: all)
   --models LIST       models to run (default: lsfg,tiny)
   --multipliers LIST  multipliers, 2 to 4 (default: 2,3,4)
-  --flow-scales LIST  flow scales of lsfg, 0.25 to 1.0 (default: 1.0,0.5)
+  --flow-scales LIST  flow scales, 0.25 to 1.0 (default: 1.0,0.5); tiny runs
+                      each at the nearest of 1.0, 0.5 and 0.25
   --frames N          real frames per speed measurement (default: 200)
   --out FILE          write the results as JSON
   --baseline FILE     compare with the JSON of an earlier run";
@@ -201,7 +203,7 @@ fn case(n: u64, i: u64) -> String {
 #[derive(Clone, Copy)]
 struct Config {
     model: Model,
-    /// The user-facing flow scale (`lsfg` only).
+    /// The user-facing flow scale.
     flow_scale: f32,
     multiplier: u64,
 }
@@ -211,6 +213,7 @@ impl Config {
         match self.model {
             Model::Lsfg if self.flow_scale != 1.0 => format!("lsfg fs{}", self.flow_scale),
             Model::Lsfg => "lsfg".to_owned(),
+            Model::Tiny if self.flow_scale != 1.0 => format!("tiny fs{}", self.flow_scale),
             Model::Tiny => "tiny".to_owned(),
         }
     }
@@ -582,8 +585,16 @@ fn run(args: Args) -> Result<(), String> {
     for &model in &args.models {
         let scales = match model {
             Model::Lsfg => args.flow_scales.clone(),
-            // the flow scale is lsfg's alone
-            Model::Tiny => vec![1.0],
+            Model::Tiny => {
+                let mut snapped: Vec<f32> = Vec::new();
+                for &s in &args.flow_scales {
+                    let s = 1.0 / snap_flow_scale(engine_flow_scale(s));
+                    if !snapped.contains(&s) {
+                        snapped.push(s);
+                    }
+                }
+                snapped
+            }
         };
         for flow_scale in scales {
             for &multiplier in &args.multipliers {

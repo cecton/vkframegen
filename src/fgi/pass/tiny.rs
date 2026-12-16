@@ -29,8 +29,9 @@ use crate::fgi::utils::BarrierBuilder;
 
 use vk::DescriptorType as D;
 
-/// Pyramid levels of the frames: 1 (half) to 5. Level 1 is the frame's
-/// colour, which `tiny_e2_down` samples from the frame (no image holds it),
+/// Pyramid levels of the frames: 1 (half the frame, or a quarter or an
+/// eighth at flow scale 0.5 or 0.25) to 5. Level 1 is the frame's colour,
+/// which `tiny_e2_down` samples from the frame (no image holds it),
 /// levels 2 to 5 its features (`FEATURE_GROUPS` groups of four channels).
 const LEVELS: usize = 5;
 const FEATURE_GROUPS: usize = 2;
@@ -59,6 +60,7 @@ const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 pub(crate) fn tiny_shader_table(name: &str) -> Option<Vec<(usize, vk::DescriptorType)>> {
     Some(match name {
         "tiny_e2_down" => vec![
+            (1, D::UNIFORM_BUFFER),
             (1, D::SAMPLER),
             (1, D::SAMPLED_IMAGE),
             (FEATURE_GROUPS, D::STORAGE_IMAGE),
@@ -75,6 +77,7 @@ pub(crate) fn tiny_shader_table(name: &str) -> Option<Vec<(usize, vk::Descriptor
             (BLOCK_INPUT_GROUPS[1], D::STORAGE_IMAGE),
         ],
         "tiny_blend" => vec![
+            (1, D::UNIFORM_BUFFER),
             (1, D::SAMPLER),
             (4, D::SAMPLED_IMAGE),
             (1, D::STORAGE_IMAGE),
@@ -108,16 +111,32 @@ pub(crate) fn tiny_shader_table(name: &str) -> Option<Vec<(usize, vk::Descriptor
     })
 }
 
-/// Extent of each pyramid level: level `l` halves level `l - 1`, rounding
-/// up (index 0 is the frame, `LEVELS + 1` the level block 0 works down to).
-fn level_extents(frame: vk::Extent2D) -> Vec<vk::Extent2D> {
-    let mut out = vec![frame];
-    for l in 1..=LEVELS + 1 {
-        let prev = out[l - 1];
-        out.push(vk::Extent2D {
-            width: prev.width.div_ceil(2),
-            height: prev.height.div_ceil(2),
-        });
+/// Snap the engine flow scale `engine` (the inverse of the configured one) to
+/// the nearest configured scale of 1, 0.5 or 0.25, and return it as an engine
+/// value (1, 2 or 4). The network was trained on an exact box-filtered
+/// pyramid, which only a power-of-two reduction of the frame keeps.
+pub fn snap_flow_scale(engine: f32) -> f32 {
+    let configured = 1.0 / engine;
+    if configured >= 0.75 {
+        1.0
+    } else if configured >= 0.375 {
+        2.0
+    } else {
+        4.0
+    }
+}
+
+/// Extent of each pyramid level: level 1 is the frame reduced `2 * scale`
+/// times, and level `l` halves level `l - 1`, rounding up (index 0 is the
+/// frame, `LEVELS + 1` the level block 0 works down to).
+fn level_extents(frame: vk::Extent2D, scale: u32) -> Vec<vk::Extent2D> {
+    let halve = |e: vk::Extent2D, by: u32| vk::Extent2D {
+        width: e.width.div_ceil(by),
+        height: e.height.div_ceil(by),
+    };
+    let mut out = vec![frame, halve(frame, 2 * scale)];
+    for l in 2..=LEVELS + 1 {
+        out.push(halve(out[l - 1], 2));
     }
     out
 }
@@ -184,36 +203,24 @@ impl Builder<'_, '_> {
         Ok((module, pipeline))
     }
 
-    /// A step reading `reads` (after the sampler when `sampled`) and writing
+    /// A step reading the constant buffer `cb` (a pass's timestamp, the flow
+    /// scale), then `reads` (after the sampler when `sampled`), and writing
     /// `writes`, over `threads`.
     fn step(
         &self,
         name: &str,
+        cb: &Buffer,
         sampled: bool,
         reads: &[&Image],
         writes: &[&Image],
         threads: vk::Extent2D,
     ) -> Result<Step> {
-        self.dispatch(name, None, sampled, reads, writes, threads, 1)
+        self.dispatch(name, Some(cb), sampled, reads, writes, threads, 1)
     }
 
-    /// A block's input step: like `step`, with the pass's constant buffer
-    /// (its timestamp) bound first.
-    fn prep(
-        &self,
-        name: &str,
-        pass: &Buffer,
-        sampled: bool,
-        reads: &[&Image],
-        writes: &[&Image],
-        threads: vk::Extent2D,
-    ) -> Result<Step> {
-        self.dispatch(name, Some(pass), sampled, reads, writes, threads, 1)
-    }
-
-    /// A block's transposed convolution: like `step`, with one `z` per output
-    /// group, each written to its own image (the motion fields and the
-    /// mask).
+    /// A block's transposed convolution, reading `reads` and writing
+    /// `writes` over `threads`, with one `z` per output group, each written
+    /// to its own image (the motion fields and the mask).
     fn conv(
         &self,
         name: &str,
@@ -233,14 +240,15 @@ impl Builder<'_, '_> {
     }
 
     /// A 3×3 convolution writing at `level`, reading `reads` (after the
-    /// sampler when `sampled`). Its shader's mode is fixed by the level, so
+    /// constant buffer `cb` and the sampler when it reads the frame). Its
+    /// shader's mode is fixed by the level, so
     /// the dispatch must follow `PER_GROUP_FROM_LEVEL`: one `z` per output
     /// group from there on, one thread for all groups below it.
     fn conv3x3(
         &self,
         name: &str,
         level: usize,
-        sampled: bool,
+        cb: Option<&Buffer>,
         reads: &[&Image],
         writes: &[&Image],
         threads: vk::Extent2D,
@@ -250,7 +258,7 @@ impl Builder<'_, '_> {
         } else {
             1
         };
-        self.dispatch(name, None, sampled, reads, writes, threads, groups)
+        self.dispatch(name, cb, cb.is_some(), reads, writes, threads, groups)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -339,7 +347,23 @@ impl Tiny {
             false,
         )?;
         let b = Builder { vk, sampler };
-        let extents = level_extents(in_img_0.get_extent());
+        // the constant buffer carries the flow scale to the shaders, so it
+        // must be one they can run at
+        let scale = [1u32, 2, 4]
+            .into_iter()
+            .find(|&k| k as f32 == vk.flow_scale)
+            .ok_or_else(|| {
+                VulkanError::new(
+                    vk::Result::ERROR_INITIALIZATION_FAILED,
+                    format!("tiny: flow scale {} is not 1, 2 or 4", vk.flow_scale),
+                )
+            })?;
+        let extents = level_extents(in_img_0.get_extent(), scale);
+        let timestamp = |i: usize| (i + 1) as f32 / (vk.generation_count + 1) as f32;
+        // `tiny_e2_down` reads only the flow scale: any pass's buffer will do
+        let frame_cb = vk
+            .resources
+            .get_buffer(device, timestamp(0), false, false)?;
 
         // the encoder: per level a stride-2 convolution into `down` (level 2
         // from the new frame) and a residual one into the slot's features
@@ -368,7 +392,7 @@ impl Tiny {
                 steps.push(b.conv3x3(
                     &format!("tiny_e{l}_down"),
                     l,
-                    l == 2,
+                    (l == 2).then_some(&frame_cb),
                     &from,
                     &tmp,
                     extents[l],
@@ -376,7 +400,7 @@ impl Tiny {
                 steps.push(b.conv3x3(
                     &format!("tiny_e{l}_res"),
                     l,
-                    false,
+                    None,
                     &tmp,
                     &feature(slot, l),
                     extents[l],
@@ -410,7 +434,7 @@ impl Tiny {
                 b.conv3x3(
                     &format!("tiny_b{k}_down"),
                     level + 1,
-                    false,
+                    None,
                     &x_refs,
                     &h_refs,
                     below,
@@ -418,7 +442,7 @@ impl Tiny {
                 b.conv3x3(
                     &format!("tiny_b{k}_res0"),
                     level + 1,
-                    false,
+                    None,
                     &h_refs,
                     &h2_refs,
                     below,
@@ -426,7 +450,7 @@ impl Tiny {
                 b.conv3x3(
                     &format!("tiny_b{k}_res1"),
                     level + 1,
-                    false,
+                    None,
                     &h2_refs,
                     &h_refs,
                     below,
@@ -442,8 +466,9 @@ impl Tiny {
         // warp and blend into its output
         let mut passes = Vec::with_capacity(out_imgs.len());
         for (i, out) in out_imgs.iter().enumerate() {
-            let timestamp = (i + 1) as f32 / (vk.generation_count + 1) as f32;
-            let cb = vk.resources.get_buffer(device, timestamp, false, false)?;
+            let cb = vk
+                .resources
+                .get_buffer(device, timestamp(i), false, false)?;
             let mut prep = Vec::with_capacity(BLOCK_LEVEL.len());
             for (k, &level) in BLOCK_LEVEL.iter().enumerate() {
                 let x_refs: Vec<&Image> = inputs[k].iter().collect();
@@ -451,10 +476,10 @@ impl Tiny {
                     let mut reads = feature((fc + 1) % 2, level);
                     reads.extend(feature(fc % 2, level));
                     match &estimates[k] {
-                        None => b.prep("tiny_prep0", &cb, false, &reads, &x_refs, extents[level]),
+                        None => b.step("tiny_prep0", &cb, false, &reads, &x_refs, extents[level]),
                         Some((f, m)) => {
                             reads.extend([f, m]);
-                            b.prep("tiny_prep", &cb, true, &reads, &x_refs, extents[level])
+                            b.step("tiny_prep", &cb, true, &reads, &x_refs, extents[level])
                         }
                     }
                 };
@@ -465,6 +490,7 @@ impl Tiny {
                 let prev = input_for_frame(fc + 1, in_img_0, in_img_1);
                 b.step(
                     "tiny_blend",
+                    &cb,
                     true,
                     &[prev, next, &flow, &mask],
                     &[out],
@@ -530,13 +556,30 @@ mod tests {
 
     #[test]
     fn levels_round_up() {
-        let e = level_extents(vk::Extent2D {
+        let frame = vk::Extent2D {
             width: 1920,
             height: 1080,
-        });
+        };
+        let e = level_extents(frame, 1);
         let h: Vec<u32> = e.iter().map(|e| e.height).collect();
         assert_eq!(h, [1080, 540, 270, 135, 68, 34, 17]);
         assert_eq!(e[6].width, 30);
+        let h: Vec<u32> = level_extents(frame, 2).iter().map(|e| e.height).collect();
+        assert_eq!(h, [1080, 270, 135, 68, 34, 17, 9]);
+        let h: Vec<u32> = level_extents(frame, 4).iter().map(|e| e.height).collect();
+        assert_eq!(h, [1080, 135, 68, 34, 17, 9, 5]);
+    }
+
+    #[test]
+    fn flow_scale_snaps_to_powers_of_two() {
+        let snap = |configured: f32| snap_flow_scale(1.0 / configured);
+        assert_eq!(snap(1.0), 1.0);
+        assert_eq!(snap(0.8), 1.0);
+        assert_eq!(snap(0.7), 2.0);
+        assert_eq!(snap(0.5), 2.0);
+        assert_eq!(snap(0.4), 2.0);
+        assert_eq!(snap(0.3), 4.0);
+        assert_eq!(snap(0.25), 4.0);
     }
 
     #[test]
