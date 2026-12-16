@@ -43,11 +43,15 @@ frames included, on an idle RX 6900 XT (`cargo xtask eval`):
 
 | GPU time per real frame | x2     | x3     | x4      |
 | ----------------------- | ------ | ------ | ------- |
-| `tiny`                  | 317 µs | 599 µs | 895 µs  |
-| LSFG                    | 402 µs | 728 µs | 1014 µs |
-| LSFG, flow scale 0.5    | 298 µs | 535 µs | 755 µs  |
+| `tiny`                  | 286 µs | 537 µs | 800 µs  |
+| LSFG                    | 411 µs | 718 µs | 1009 µs |
+| LSFG, flow scale 0.5    | 287 µs | 529 µs | 755 µs  |
 
-`tiny` is 0.8 dB behind LSFG at x2 and takes 12 to 21% less GPU time.
+`tiny` is 0.8 dB behind LSFG at x2 and takes 21 to 30% less GPU time.
+At 1080p its own images take 31.6 MiB of video memory, against 36.7 MiB for
+LSFG (9.6 MiB at flow scale 0.5); every model also keeps two input frames and
+one output frame per generated frame, about 16 MiB each (8 MiB with
+`VKFRAMEGEN_HDR=1`).
 Its advantage is that its network and training are open. These are PSNR
 scores, not a judgement of how motion looks. The weak part of `tiny` is its
 motion estimate: its flow error grows with the speed of the motion (see
