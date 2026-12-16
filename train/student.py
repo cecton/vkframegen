@@ -132,10 +132,12 @@ class TinyIFNet(nn.Module):
                 out.append((sa * sb).mean(1, keepdim=True))
         return out
 
-    def forward(self, a, b, t=0.5, scale=1):
+    def forward(self, a, b, t=0.5, scale=1, static_copy=False):
         """`scale`: run the network on both frames reduced `scale` times by a
         box filter (a power of two, the engine's flow scale) and warp the
-        full frames."""
+        full frames. `static_copy`: copy `a` where the two frames do not
+        differ, as the engine's `tiny_blend` does (`static_weight`); training
+        leaves it off, the fixture turns it on to match the engine."""
         if scale > 1:
             fa, fb = self.encoder(F.avg_pool2d(a, scale)), self.encoder(F.avg_pool2d(b, scale))
         else:
@@ -157,4 +159,17 @@ class TinyIFNet(nn.Module):
         k = 2 ** prev * scale  # the flow is in pixels of level `prev`
         flow = F.interpolate(flow, scale_factor=k, mode="bilinear", align_corners=False) * k
         m = torch.sigmoid(F.interpolate(mask, scale_factor=k, mode="bilinear", align_corners=False))
-        return m * warp(a, flow[:, :2]) + (1 - m) * warp(b, flow[:, 2:]), flow, m
+        out = m * warp(a, flow[:, :2]) + (1 - m) * warp(b, flow[:, 2:])
+        if static_copy:
+            out = out + (a - out) * static_weight(a, b)
+        return out, flow, m
+
+
+def static_weight(a, b, lo=2 / 255, hi=8 / 255):
+    """How static each pixel is, 1 (copy `a`) to 0 (warp): the largest
+    difference of `a` and `b` on any channel over its 3x3 neighbourhood
+    (edges repeated), through `1 - smoothstep(lo, hi, d)`."""
+    d = (a - b).abs().amax(1, keepdim=True)
+    d = F.max_pool2d(F.pad(d, (1, 1, 1, 1), mode="replicate"), 3, 1)
+    x = ((d - lo) / (hi - lo)).clamp(0, 1)
+    return 1 - x * x * (3 - 2 * x)

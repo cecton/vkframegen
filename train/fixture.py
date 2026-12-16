@@ -8,7 +8,8 @@ frames between them, which x4 generates at times 1/4, 1/2 and 3/4.
 `torch_rev_i` its frame at time i/4 from `next` back to `prev`, both rounded
 to 8 bits; `torch_fs2_i` and `torch_fs2_rev_i` the same at flow scale 0.5
 (the network on both frames reduced twice, its flow upsampled x8 to warp the
-full frames). The `tiny_parity` test runs the engine's shaders on the same
+full frames). Every PyTorch frame copies the static pixels as the engine
+does (`static_copy`). The `tiny_parity` test runs the engine's shaders on the same
 frames, in both directions, and compares. The crop is a multiple of 128 on
 both sides, so every pyramid level halves exactly at both flow scales and
 PyTorch and the shaders see the same sizes.
@@ -75,8 +76,8 @@ def main():
         images[f"real_{i}"] = crop[i]
         for scale, tag in ((1, ""), (2, "fs2_")):
             with torch.no_grad():
-                fwd = model(t[0:1], t[4:5], i / 4, scale)[0][0]
-                rev = model(t[4:5], t[0:1], i / 4, scale)[0][0]
+                fwd = model(t[0:1], t[4:5], i / 4, scale, static_copy=True)[0][0]
+                rev = model(t[4:5], t[0:1], i / 4, scale, static_copy=True)[0][0]
             images[f"torch_{tag}{i}"] = u8(fwd)
             images[f"torch_{tag}rev_{i}"] = u8(rev)
             meta[f"psnr_torch_{tag}{i}"] = round(psnr(fwd, t[i]), 3)
