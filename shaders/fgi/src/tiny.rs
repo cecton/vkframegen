@@ -12,7 +12,7 @@
 //! saying how much of each to take. The generated frame is then both inputs
 //! warped by their motion field and blended by the mask.
 //!
-//! Apart from the passes on the frames' colour (`tiny_pool`, `tiny_e2_down`,
+//! Apart from the passes on the frames' colour (`tiny_e2_down`,
 //! `tiny_blend`), every pass reads and writes images whose four channels hold
 //! four feature channels; a feature map of `4n` channels is `n` images, its
 //! *groups*. At levels 2 to 4 (`tiny_e2`–`tiny_e4`, `tiny_b2`, `tiny_b3`) a
@@ -33,11 +33,11 @@
 //!
 //! 1. Once per real frame, for the new frame only (the engine keeps the last
 //!    two frames' features):
-//!    - `tiny_pool` halves it to level 1 (2×2 averages, edges repeated).
 //!    - `tiny_e{l}_down`, `tiny_e{l}_res` for levels 2 to 5: a stride-2 3×3
-//!      convolution with leaky ReLU from the level above (level 2 from the
-//!      colour at level 1), then a residual one: eight feature channels per
-//!      level, two groups of features.
+//!      convolution with leaky ReLU from the level above, then a residual
+//!      one: eight feature channels per level, two groups of features. Level
+//!      2 comes from the frame's colour at level 1 (2×2 averages, edges
+//!      repeated), which `tiny_e2_down` samples from the frame as it goes.
 //! 2. Once per generated frame, four blocks refine the estimate from level 5
 //!    to level 2. Block `k` works at level `5 - k`:
 //!    - `tiny_prep*` builds its input: block 0 takes both frames' features
@@ -176,20 +176,11 @@ fn half(t: &Tex, s: &Sampler, p: IVec2) -> Vec4 {
     sample_lod(t, s, (p * 2 + 1).as_vec2() / size_of(t).as_vec2(), 0.0)
 }
 
-/// Pyramid level 1 of a frame: each texel the average of the 2×2 texels
-/// below it, edges repeated.
-#[spirv(compute(threads(8, 8, 1), entry_point_name = "tiny_pool"))]
-pub fn tiny_pool(
-    #[spirv(descriptor_set = 0, binding = 0)] s: &Sampler,
-    #[spirv(descriptor_set = 0, binding = 1)] frame: &Tex,
-    #[spirv(descriptor_set = 0, binding = 2)] half_frame: &Uav,
-    #[spirv(global_invocation_id)] id: UVec3,
-) {
-    let p = pixel(id);
-    if !inside(p, size_of_uav(half_frame)) {
-        return;
-    }
-    unsafe { half_frame.write(p, half(frame, s, p)) };
+/// Texel `p` of pyramid level 1 of `frame`, of extent `size`, or zero
+/// outside it (a convolution's zero padding).
+#[inline(always)]
+fn level1(frame: &Tex, s: &Sampler, p: IVec2, size: IVec2) -> Vec4 {
+    select(inside(p, size), half(frame, s, p), Vec4::ZERO)
 }
 
 /// The time of the frame to generate, from the pass's constant buffer.
@@ -354,6 +345,8 @@ macro_rules! store_group {
 /// `down` is stride 2, `leaky(conv(x))` at half the input's resolution; `res`
 /// is the residual `leaky(conv(x) + x)` (input group `k` and output group `k`
 /// are the same channels).
+/// The input is images (`in`, one per group) or, as `level1`, the one group
+/// of a frame's pyramid level 1, sampled from the frame.
 macro_rules! conv3x3 {
     ($mode:ident $kind:ident, $(#[$doc:meta])* $name:ident = $entry:literal,
      $weights:path, $bias:path,
@@ -372,32 +365,53 @@ macro_rules! conv3x3 {
             if !inside(p, conv3x3!(@out_size $kind, size)) {
                 return;
             }
-            conv3x3!(@body $mode $kind, id, p, size, $weights, $bias,
-                [$i0 $(, $i)*], [$($k => $o),+]);
+            conv3x3!(@body $mode $kind, id, p, $weights, $bias,
+                q => [fetch($i0, q, size) $(, fetch($i, q, size))*], [$($k => $o),+]);
+        }
+    };
+    ($mode:ident $kind:ident, $(#[$doc:meta])* $name:ident = $entry:literal,
+     $weights:path, $bias:path,
+     level1 = [$s:ident : $bs:tt, $frame:ident : $bf:tt],
+     out = [$($k:literal => $o:ident : $bo:tt),+]) => {
+        $(#[$doc])*
+        #[spirv(compute(threads(8, 8, 1), entry_point_name = $entry))]
+        pub fn $name(
+            #[spirv(descriptor_set = 0, binding = $bs)] $s: &Sampler,
+            #[spirv(descriptor_set = 0, binding = $bf)] $frame: &Tex,
+            $(#[spirv(descriptor_set = 0, binding = $bo)] $o: &Uav,)+
+            #[spirv(global_invocation_id)] id: UVec3,
+        ) {
+            let p = pixel(id);
+            let size = (size_of($frame) + 1) / 2;
+            if !inside(p, conv3x3!(@out_size $kind, size)) {
+                return;
+            }
+            conv3x3!(@body $mode $kind, id, p, $weights, $bias,
+                q => [level1($frame, $s, q, size)], [$($k => $o),+]);
         }
     };
     (@out_size down, $size:ident) => { ($size + 1) / 2 };
     (@out_size res, $size:ident) => { $size };
     (@centre down, $p:ident) => { $p * 2 };
     (@centre res, $p:ident) => { $p };
-    (@body per_group $kind:ident, $id:ident, $p:ident, $size:ident, $weights:path,
-     $bias:path, [$($i:ident),+], [$($k:literal => $o:ident),+]) => {
+    (@body per_group $kind:ident, $id:ident, $p:ident, $weights:path,
+     $bias:path, $q:ident => [$($x:expr),+], [$($k:literal => $o:ident),+]) => {
         let o = $id.z;
         let mut acc = pick!(o, [$($k => $bias[$k]),+]);
         unroll!(t in [0, 1, 2, 3, 4, 5, 6, 7, 8] {
-            let q = conv3x3!(@centre $kind, $p) + tap3(t);
-            let x = [$(fetch($i, q, $size)),+];
+            let $q = conv3x3!(@centre $kind, $p) + tap3(t);
+            let x = [$($x),+];
             mac_group!(acc, x, $weights, t, o, [$($k),+]);
             conv3x3!(@residual_group $kind, acc, x, t, o, [$($k),+]);
         });
         store_group!(o, $p, leaky(acc), [$($k => $o),+]);
     };
-    (@body all $kind:ident, $id:ident, $p:ident, $size:ident, $weights:path,
-     $bias:path, [$($i:ident),+], [$($k:literal => $o:ident),+]) => {
+    (@body all $kind:ident, $id:ident, $p:ident, $weights:path,
+     $bias:path, $q:ident => [$($x:expr),+], [$($k:literal => $o:ident),+]) => {
         let mut acc = [$($bias[$k]),+];
         unroll!(t in [0, 1, 2, 3, 4, 5, 6, 7, 8] {
-            let q = conv3x3!(@centre $kind, $p) + tap3(t);
-            let x = [$(fetch($i, q, $size)),+];
+            let $q = conv3x3!(@centre $kind, $p) + tap3(t);
+            let x = [$($x),+];
             $(mac(&mut acc[$k], &x, &$weights[t][$k]);)+
             conv3x3!(@residual_all $kind, acc, x, t, [$($k),+]);
         });
@@ -500,7 +514,7 @@ conv_down!(
     all,
     /// Encoder, level 2: from the frame's colour at level 1.
     tiny_e2_down = "tiny_e2_down", w::E2_DOWN, w::E2_DOWN_BIAS,
-    in = [x0: 0], out = [0 => h0: 1, 1 => h1: 2]
+    level1 = [s: 0, frame: 1], out = [0 => h0: 2, 1 => h1: 3]
 );
 conv_res!(
     all,
