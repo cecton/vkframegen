@@ -65,15 +65,15 @@ Benchmarks: `cargo bench` runs all three (criterion). `engine` (headless fgi eng
 
 ## Env var contract
 
-| var                     | meaning                                                                                                                                                 |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VKFRAMEGEN_DISABLE`    | `1` = force inert regardless of the layer being loaded (escape hatch)                                                                                   |
-| `VKFRAMEGEN_LOG`        | log destination path (optional; stderr otherwise)                                                                                                       |
-| `VKFRAMEGEN_LOG_LEVEL`  | `trace/debug/info/warn/error`                                                                                                                           |
-| `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0; `tiny` runs at the nearest of 1.0, 0.5 and 0.25, logged at info                                                            |
-| `VKFRAMEGEN_HDR`        | `1` = R8G8B8A8_UNORM path, default off (R16G16B16A16 SFLOAT)                                                                                            |
-| `VKFRAMEGEN_MODEL`      | `lsfg` (default) = the shaders from `Lossless.dll`; `tiny` = the project's own network; anything else disables the layer                                |
-| `VKFRAMEGEN_MULTIPLIER` | integer 1–4, default 2: frames presented per real frame (N−1 generated); 1 = no frame generation, present pacing only; anything else disables the layer |
+| var                     | meaning                                                                                                                                                                                             |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VKFRAMEGEN_DISABLE`    | `1` = force inert regardless of the layer being loaded (escape hatch)                                                                                                                               |
+| `VKFRAMEGEN_LOG`        | log destination path (optional; stderr otherwise)                                                                                                                                                   |
+| `VKFRAMEGEN_LOG_LEVEL`  | `trace/debug/info/warn/error`                                                                                                                                                                       |
+| `VKFRAMEGEN_FLOW_SCALE` | 0.25–1.0 float, default 1.0; `tiny` runs at the nearest of 1.0, 0.5 and 0.25, logged at info (at 1080p, 0.5 costs it about 1 dB for 25% less GPU time and 8.7 instead of 31.6 MiB; see `README.md`) |
+| `VKFRAMEGEN_HDR`        | `1` = R8G8B8A8_UNORM path, default off (R16G16B16A16 SFLOAT)                                                                                                                                        |
+| `VKFRAMEGEN_MODEL`      | `lsfg` (default) = the shaders from `Lossless.dll`; `tiny` = the project's own network; anything else disables the layer                                                                            |
+| `VKFRAMEGEN_MULTIPLIER` | integer 1–4, default 2: frames presented per real frame (N−1 generated); 1 = no frame generation, present pacing only; anything else disables the layer                                             |
 
 ## Long-running jobs
 

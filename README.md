@@ -32,24 +32,33 @@ footage that `tiny` was not trained on (the Helldivers 2 session of 23
 November and the game Species: Unknown), and GPU time per real frame, generated
 frames included, on an idle RX 6900 XT (`cargo xtask eval`):
 
-| case        | blend | `tiny` | LSFG  | LSFG, flow scale 0.5 |
-| ----------- | ----- | ------ | ----- | -------------------- |
-| x2, t = 1/2 | 30.10 | 32.79  | 33.56 | 32.79                |
-| x3, t = 1/3 | 29.21 | 31.34  | 32.14 | 31.63                |
-| x3, t = 2/3 | 29.12 | 31.46  | 32.26 | 31.72                |
-| x4, t = 1/4 | 28.88 | 30.62  | 31.37 | 30.99                |
-| x4, t = 1/2 | 27.79 | 29.94  | 30.53 | 30.13                |
-| x4, t = 3/4 | 28.50 | 30.49  | 31.33 | 30.94                |
+| case        | blend | `tiny` | `tiny`, flow scale 0.5 | LSFG  | LSFG, flow scale 0.5 |
+| ----------- | ----- | ------ | ---------------------- | ----- | -------------------- |
+| x2, t = 1/2 | 30.10 | 32.79  | 31.72                  | 33.56 | 32.79                |
+| x3, t = 1/3 | 29.21 | 31.34  | 30.51                  | 32.14 | 31.63                |
+| x3, t = 2/3 | 29.12 | 31.46  | 30.63                  | 32.26 | 31.72                |
+| x4, t = 1/4 | 28.88 | 30.62  | 29.90                  | 31.37 | 30.99                |
+| x4, t = 1/2 | 27.79 | 29.94  | 29.24                  | 30.53 | 30.13                |
+| x4, t = 3/4 | 28.50 | 30.49  | 29.76                  | 31.33 | 30.94                |
 
 | GPU time per real frame | x2     | x3     | x4      |
 | ----------------------- | ------ | ------ | ------- |
 | `tiny`                  | 286 µs | 537 µs | 800 µs  |
+| `tiny`, flow scale 0.5  | 212 µs | 393 µs | 585 µs  |
 | LSFG                    | 411 µs | 718 µs | 1009 µs |
 | LSFG, flow scale 0.5    | 287 µs | 529 µs | 755 µs  |
 
 `tiny` is 0.8 dB behind LSFG at x2 and takes 21 to 30% less GPU time.
-At 1080p its own images take 31.6 MiB of video memory, against 36.7 MiB for
-LSFG (9.6 MiB at flow scale 0.5); every model also keeps two input frames and
+At flow scale 0.5 (`VKFRAMEGEN_FLOW_SCALE=0.5`) it runs its whole network on
+the frame reduced twice: it takes about 25% less GPU time again and loses 0.7 to
+1.1 dB, which puts it about 1 dB behind LSFG at flow scale 0.5, for 23 to 26%
+less time (its timings are from a later run, which reproduced the others
+within 2%). `tiny` only runs at flow scale 1, 0.5 or 0.25 and takes the
+nearest. These scores are of 1080p footage; at 1440p and 4K, where the same
+motion spans more pixels than `tiny` was trained on, 0.5 may cost less or
+even help, but that is untested.
+At 1080p its own images take 31.6 MiB of video memory (8.7 MiB at flow scale
+0.5), against 36.7 MiB for LSFG (9.6 MiB at flow scale 0.5); every model also keeps two input frames and
 one output frame per generated frame, about 16 MiB each (8 MiB with
 `VKFRAMEGEN_HDR=1`).
 Its advantage is that its network and training are open. These are PSNR
