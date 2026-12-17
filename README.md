@@ -34,29 +34,52 @@ frames included, on an idle RX 6900 XT (`cargo xtask eval`):
 
 | case        | blend | `tiny` | `tiny`, flow scale 0.5 | LSFG  | LSFG, flow scale 0.5 |
 | ----------- | ----- | ------ | ---------------------- | ----- | -------------------- |
-| x2, t = 1/2 | 30.10 | 32.79  | 31.72                  | 33.56 | 32.79                |
-| x3, t = 1/3 | 29.21 | 31.34  | 30.51                  | 32.14 | 31.63                |
-| x3, t = 2/3 | 29.12 | 31.46  | 30.63                  | 32.26 | 31.72                |
-| x4, t = 1/4 | 28.88 | 30.62  | 29.90                  | 31.37 | 30.99                |
-| x4, t = 1/2 | 27.79 | 29.94  | 29.24                  | 30.53 | 30.13                |
-| x4, t = 3/4 | 28.50 | 30.49  | 29.76                  | 31.33 | 30.94                |
+| x2, t = 1/2 | 30.10 | 33.04  | 32.46                  | 33.56 | 32.79                |
+| x3, t = 1/3 | 29.21 | 31.54  | 31.13                  | 32.14 | 31.63                |
+| x3, t = 2/3 | 29.12 | 31.63  | 31.19                  | 32.26 | 31.72                |
+| x4, t = 1/4 | 28.88 | 30.78  | 30.40                  | 31.37 | 30.99                |
+| x4, t = 1/2 | 27.79 | 30.07  | 29.72                  | 30.53 | 30.13                |
+| x4, t = 3/4 | 28.50 | 30.61  | 30.21                  | 31.33 | 30.94                |
 
 | GPU time per real frame | x2     | x3     | x4      |
 | ----------------------- | ------ | ------ | ------- |
-| `tiny`                  | 286 µs | 537 µs | 800 µs  |
-| `tiny`, flow scale 0.5  | 212 µs | 393 µs | 585 µs  |
-| LSFG                    | 411 µs | 718 µs | 1009 µs |
-| LSFG, flow scale 0.5    | 287 µs | 529 µs | 755 µs  |
+| `tiny`                  | 320 µs | 608 µs | 917 µs  |
+| `tiny`, flow scale 0.5  | 248 µs | 468 µs | 700 µs  |
+| LSFG                    | 419 µs | 710 µs | 1004 µs |
+| LSFG, flow scale 0.5    | 290 µs | 527 µs | 764 µs  |
 
-`tiny` is 0.8 dB behind LSFG at x2 and takes 21 to 30% less GPU time.
+`tiny` is 0.5 dB behind LSFG at x2 and takes 9 to 24% less GPU time.
 At flow scale 0.5 (`VKFRAMEGEN_FLOW_SCALE=0.5`) it runs its whole network on
-the frame reduced twice: it takes about 25% less GPU time again and loses 0.7 to
-1.1 dB, which puts it about 1 dB behind LSFG at flow scale 0.5, for 23 to 26%
-less time (its timings are from a later run, which reproduced the others
-within 2%). `tiny` only runs at flow scale 1, 0.5 or 0.25 and takes the
+the frame reduced twice: it takes about 23% less GPU time again and loses 0.35
+to 0.58 dB, which puts it 0.3 to 0.7 dB behind LSFG at flow scale 0.5, for 8 to
+14% less time. `tiny` only runs at flow scale 1, 0.5 or 0.25 and takes the
 nearest. These scores are of 1080p footage; at 1440p and 4K, where the same
 motion spans more pixels than `tiny` was trained on, 0.5 may cost less or
 even help, but that is untested.
+
+The motion field of `tiny` is too coarse for a HUD line a few pixels wide,
+which takes the motion of the background behind it and comes out blurred. So
+the last pass copies the pixels that are the same in both real frames (the
+largest difference over a 3×3 neighbourhood, fading from 2/255 to 8/255)
+instead of warping them. PSNR in dB over the pixels that stay static through
+the five frames of a window (no channel moves by more than 2 steps; 33.5% of
+the scored pixels, still scenery as well as HUD), `tiny` with and without the
+copy:
+
+| case        | blend | `tiny` | `tiny`, no copy | `tiny`, flow scale 0.5 | `tiny`, flow scale 0.5, no copy | LSFG  | LSFG, flow scale 0.5 |
+| ----------- | ----- | ------ | --------------- | ---------------------- | ------------------------------- | ----- | -------------------- |
+| x2, t = 1/2 | 55.94 | 49.85  | 42.38           | 47.66                  | 37.31                           | 47.84 | 44.62                |
+| x3, t = 1/3 | 55.02 | 48.78  | 41.62           | 46.09                  | 36.35                           | 47.00 | 44.20                |
+| x3, t = 2/3 | 54.93 | 47.98  | 41.83           | 45.51                  | 36.74                           | 46.85 | 44.00                |
+| x4, t = 1/4 | 54.67 | 48.04  | 41.42           | 45.10                  | 36.19                           | 46.83 | 43.98                |
+| x4, t = 1/2 | 53.68 | 46.72  | 40.70           | 43.82                  | 35.37                           | 45.17 | 42.32                |
+| x4, t = 3/4 | 54.42 | 46.75  | 41.36           | 44.07                  | 36.23                           | 46.64 | 43.70                |
+
+The copy adds 0.12 to 0.25 dB to the whole frame at flow scale 1 and 0.45 to
+0.74 dB at 0.5, for about 28 to 36 µs per generated frame at 1080p. It does not
+help semi-transparent or animated HUD elements, whose pixels change between the
+frames, nor heavy film grain.
+
 At 1080p its own images take 31.6 MiB of video memory (8.7 MiB at flow scale
 0.5), against 36.7 MiB for LSFG (9.6 MiB at flow scale 0.5); every model also keeps two input frames and
 one output frame per generated frame, about 16 MiB each (8 MiB with

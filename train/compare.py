@@ -7,7 +7,9 @@ Each checkpoint is built with the shape in the result.json next to it (the
 default shape without one). The windows are {root}/data/test.npy; --every N
 scores every Nth. PSNR is on rows `common.ROWS`, in PyTorch, which the engine
 reproduces within 0.01 dB (`cargo xtask eval`), so use this one for models
-whose shaders do not exist yet.
+whose shaders do not exist yet. The engine's `tiny` also copies the static
+pixels (`STATIC_COPY`); this script does not (`static_copy` off), so its `tiny`
+scores match the engine's only with the copy off.
 """
 
 import argparse

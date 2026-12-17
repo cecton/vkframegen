@@ -30,25 +30,26 @@ Four blocks then estimate, from 1/32 to 1/4 of the frame, two motion fields
 in the next one) and a blend mask, each block reading both frames' features
 warped by the estimate of the block before, that estimate, and `t`. The
 generated frame is both frames warped by their motion field and blended by the
-mask. The blocks depend on `t`, so they run once per generated frame; the only
-full-resolution work is the encoder's first average and that final warp and
-blend.
+mask, and in the engine the static pixels are then copied from the first input
+frame (below). The blocks depend on `t`, so they run once per generated frame;
+the only full-resolution work is the encoder's first average and that final
+warp, blend and copy.
 
 `shaders/fgi/src/tiny.rs` runs the same network as compute shaders, and
 `tests/tiny_parity.rs` checks the engine against PyTorch.
 
 ## Model card
 
-|               |                                                                                                                                                                                                                                                                                                                                                             |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Parameters    | 62,356                                                                                                                                                                                                                                                                                                                                                      |
-| Cost at 1080p | 0.15 G multiply-adds per real frame (the encoder), 0.47 G per generated frame (convolutions only)                                                                                                                                                                                                                                                           |
-| Engine time   | GPU time per real frame on an idle RX 6900 XT, generated frames included (`cargo xtask eval`): x2 286 µs, x3 537 µs, x4 800 µs; at flow scale 0.5 212, 393, 585 µs, in a later run that reproduced the other numbers within 2% (LSFG in the first run: 411, 718, 1009 µs; at flow scale 0.5: 287, 529, 755 µs). The previous shape took 348, 664 and 992 µs |
-| VRAM at 1080p | 31.6 MiB for its own images, 8.7 MiB at flow scale 0.5 (LSFG: 36.7 MiB, 9.6 MiB at flow scale 0.5), plus the frame copies every model keeps: two input frames and one output frame per generated frame, about 16 MiB each (8 MiB with `VKFRAMEGEN_HDR=1`)                                                                                                   |
-| Output        | the frame at any time between two real frames (every multiplier)                                                                                                                                                                                                                                                                                            |
-| Training data | 345 windows of five consecutive frames from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8)                                                                                                                                                                                                                                                   |
-| Teacher       | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training                                                                                                                                                                                                                                                                                   |
-| Training      | 3 hours on the RX 6900 XT, 201,488 steps, `--feat 8 --corr 1 --mask-w 0` (`models/result.json` has the log)                                                                                                                                                                                                                                                 |
+|               |                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Parameters    | 62,356                                                                                                                                                                                                                                                                                                                                                                    |
+| Cost at 1080p | 0.15 G multiply-adds per real frame (the encoder), 0.47 G per generated frame (convolutions only)                                                                                                                                                                                                                                                                         |
+| Engine time   | GPU time per real frame on an idle RX 6900 XT, generated frames included (`cargo xtask eval`): x2 320 µs, x3 608 µs, x4 917 µs, with the static copy (289, 553, 813 µs without); at flow scale 0.5 248, 468, 700 µs (213, 404, 592 µs without). LSFG in the same run: 419, 710, 1004 µs; at flow scale 0.5: 290, 527, 764 µs. The previous shape took 348, 664 and 992 µs |
+| VRAM at 1080p | 31.6 MiB for its own images, 8.7 MiB at flow scale 0.5 (LSFG: 36.7 MiB, 9.6 MiB at flow scale 0.5), plus the frame copies every model keeps: two input frames and one output frame per generated frame, about 16 MiB each (8 MiB with `VKFRAMEGEN_HDR=1`)                                                                                                                 |
+| Output        | the frame at any time between two real frames (every multiplier)                                                                                                                                                                                                                                                                                                          |
+| Training data | 345 windows of five consecutive frames from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8)                                                                                                                                                                                                                                                                 |
+| Teacher       | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training                                                                                                                                                                                                                                                                                                 |
+| Training      | 3 hours on the RX 6900 XT, 201,488 steps, `--feat 8 --corr 1 --mask-w 0` (`models/result.json` has the log)                                                                                                                                                                                                                                                               |
 
 Each window gives six training cases (`common.CASES`): the frames 2 apart with
 the one between (x2 at 60 fps), 3 apart with the two between (x3 at 40 fps),
@@ -58,7 +59,10 @@ and 4 apart with the three between (x4 at 30 fps). Training draws the x2 case
 Quality on 57 held-out windows of the same recording (minutes 10 to 11.7),
 PSNR in dB to the real frame, rows 48 to 1072 (the recording's performance
 overlay strip is left out). `tiny` and the LSFG shaders are scored through the
-engine at 1080p by `cargo xtask eval`, RIFE 4.6 in PyTorch by `teacher.py`:
+engine at 1080p by `cargo xtask eval`, RIFE 4.6 in PyTorch by `teacher.py`. The
+`tiny` columns of this table were scored before the static copy (below) was
+added, so they are without it; the 150-window table in [`README.md`](../README.md)
+is with it:
 
 | case        | repeat previous | blend | `tiny` | `tiny`, flow scale 0.5 | LSFG  | LSFG, flow scale 0.5 | RIFE 4.6 |
 | ----------- | --------------- | ----- | ------ | ---------------------- | ----- | -------------------- | -------- |
@@ -72,16 +76,18 @@ engine at 1080p by `cargo xtask eval`, RIFE 4.6 in PyTorch by `teacher.py`:
 The blend is `(1 - t)` of the previous frame plus `t` of the next. RIFE 4.6
 does about 190 times the multiply-adds of a generated frame (87.6 G against
 0.47 G at 1080p) and takes ~16 ms per frame in ncnn's Vulkan path. The
-engine's `tiny` scores within 0.01 dB of the PyTorch model in every case, so
-the PyTorch numbers of training (`models/result.json`) hold at 1080p.
+engine's `tiny`, without the static copy, scores within 0.01 dB of the PyTorch
+model in every case, so the PyTorch numbers of training (`models/result.json`)
+hold at 1080p for that version.
 
 **LSFG is still ahead on quality**, by 0.23 dB at x2 and 0.26 to 0.46 dB at
 x3 and x4, at full flow scale; `tiny` is within 0.2 dB of RIFE 4.6 at x4's
 t = 1/4 and 0.7 dB at x2. On these windows it beats LSFG at flow scale 0.5 in
-every case (by 0.05 to 0.7 dB) in about the same GPU time at x2, while LSFG at
-flow scale 0.5 takes 1.5% less at x3 and 6% less at x4. Against LSFG at full
-flow scale `tiny` takes 21 to 30% less GPU time. What it offers over LSFG at full flow scale is
-that it is faster, needs no `Lossless.dll` and that its training is open.
+every case (by 0.05 to 0.7 dB), for 10% more GPU time at x2 (with the static
+copy; LSFG at flow scale 0.5 takes 13% and 17% less than `tiny` at full scale
+at x3 and x4). Against LSFG at full flow scale `tiny` takes 9 to 24% less GPU
+time (with the copy). What it offers over LSFG at full flow scale is that it is
+faster, needs no `Lossless.dll` and that its training is open.
 The scores are of one game, the one `tiny` was trained on and LSFG was not.
 
 At flow scale 0.5 the engine runs the same network on both frames reduced
@@ -89,10 +95,27 @@ twice by a box filter and upsamples its motion ×8 to warp the full frames
 (`TinyIFNet.forward`'s `scale`; only 1, 0.5 and 0.25 keep the exact pyramid
 it was trained on, so the engine takes the nearest). On these windows that
 costs 1.09 dB at x2 and 0.74 to 0.90 dB at x3 and x4, 0.4 to 0.7 dB below
-LSFG at flow scale 0.5, for about 25% less GPU time than `tiny` at full scale. It
+LSFG at flow scale 0.5, for about 25% less GPU time than `tiny` at full scale (with the static copy
+below: 0.35 to 0.58 dB, 23% less). It
 was trained at 1080p only: at 1440p or 4K, where motion spans more pixels,
 the reduced frame is closer to what it was trained on, but no recording at
 those sizes has been scored yet.
+
+A static HUD blurs because the motion field is too coarse for a line a few
+pixels wide, which takes the background's motion. `tiny_blend` therefore
+copies the pixel of the previous frame where the two real frames differ by
+at most 2/255 on every channel over its 3×3 neighbourhood, fading to the
+warped pixel at 8/255 (`STATIC_COPY` in `tiny.rs`; `static_copy=True` in
+`TinyIFNet.forward`, off in training and on in `fixture.py`). It needs no
+retraining. On 150 held-out windows at x2, over the pixels that stay static
+through the five frames (33.5% of the scored ones, still scenery included),
+it raises `tiny` from 42.38 to 49.85 dB (LSFG 47.84) and, at flow scale
+0.5, from 37.31 to 47.66 dB (LSFG at 0.5: 44.62); the whole frame gains 0.25
+and 0.74 dB, and it costs 28 to 36 µs per generated frame. It does not help
+semi-transparent or animated HUD elements, whose pixels change between
+frames. The thresholds were not checked on the `VKFRAMEGEN_HDR=1` path, where
+frames are floating point. `compare.py`, `probes.py` and `train.py` still
+score with the copy off.
 
 The previous `tiny`, without encoder or timestep (x2 only, 30 minutes of
 training on triplets), scored 28.73 dB at x2 and 26.24 dB at x4's t = 1/2 on

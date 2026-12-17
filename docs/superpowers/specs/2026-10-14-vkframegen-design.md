@@ -97,7 +97,10 @@ crate `shaders/fgi` into one SPIR-V module per entry point under `src/shaders/`
   0.25 at initialization, since the network was trained on an exact
   box-filtered pyramid): `tiny_e2_down` averages `2k×2k` texels of the frame
   for its level 1 and `tiny_blend` upsamples the flow `×4k`, `k` the
-  constant buffer's `resolution_inv_scale`.
+  constant buffer's `resolution_inv_scale`. `tiny_blend` also copies the
+  pixels that are the same in both real frames (largest difference over a 3×3
+  neighbourhood, fading from 2/255 to 8/255) instead of warping them, since
+  the coarse motion field blurs a static HUD (`STATIC_COPY`).
 
 Nothing is translated at app runtime.
 
@@ -295,7 +298,8 @@ There is no CI; checks run locally (details in AGENTS.md):
   PyTorch, x4 over two real frames, at flow scale 1 and 0.5), `engine_throughput` (frame-time ceiling).
 - `cargo bench`: engine, present path (paced and unpaced) and hook helpers.
 - `cargo xtask eval` (`examples/eval.rs`): the quality (PSNR to the recorded
-  frames of the held-out windows, next to repeat-previous and blend
+  frames of the held-out windows, over the whole frame and over the pixels
+  that stay static through the window, next to repeat-previous and blend
   baselines) and speed of `lsfg` and `tiny` (at each flow scale) at
   multipliers 2 to 4, through the engine's chains; JSON output and a
   comparison with an earlier run. It needs a device and the dataset of
