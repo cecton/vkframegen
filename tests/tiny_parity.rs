@@ -3,6 +3,7 @@
 //! from, on the fixture `train/fixture.py` cuts out of a held-out game window
 //! (`tests/data/tiny`): two real frames four recorded frames apart and the
 //! three frames between them, which x4 generates at times 1/4, 1/2 and 3/4.
+//! The PyTorch frames are generated with `static_copy=True`, as the engine ships.
 //!
 //! The chain runs two real frames, as the engine does. Frame 0 encodes both
 //! frames, `prev` then `next`, and generates the three frames from `prev` to

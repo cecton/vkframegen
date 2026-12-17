@@ -732,7 +732,7 @@ up4x4!(
 /// Copy the pixels that do not change between the two frames instead of
 /// warping them. The motion field is too coarse to follow a HUD line a few
 /// pixels wide, so without this a static HUD takes the motion of the
-/// background behind it and comes out doubled.
+/// background behind it and comes out blurred.
 const STATIC_COPY: bool = true;
 /// Below this largest difference of the two frames over a pixel's 3×3
 /// neighbourhood, the pixel is copied; above `STATIC_HI`, warped; between,
