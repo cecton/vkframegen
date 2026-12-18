@@ -13,7 +13,10 @@
 //! through the whole window (every channel within `STATIC_STEPS` steps over
 //! the five frames), where a HUD sits: the full-frame PSNR barely sees them,
 //! since they are few, and a warp that drags them along with the background
-//! loses most there.
+//! loses most there. A third keeps the moving pixels within `RING` pixels of
+//! a static one, the background around a HUD, which a static pixel leaks
+//! into when the warp samples it or the coarse motion field blends the HUD's
+//! motion with the background's.
 //!
 //! The engine runs as the layer runs it: real frame 0 is fed alone (it only
 //! primes the history), then real frame 1 with its generated frames, which
@@ -74,6 +77,9 @@ const SPAN: usize = 5;
 /// Largest change of a channel over a window, in 8-bit steps, for its pixel
 /// to count as static.
 const STATIC_STEPS: u8 = 2;
+/// Chebyshev distance, in pixels, from a static pixel within which a moving
+/// pixel belongs to the ring around it.
+const RING: usize = 8;
 
 /// A `.npy` array of 8-bit values `[windows, SPAN, HEIGHT, WIDTH, 3]`, read
 /// one window at a time.
@@ -188,6 +194,45 @@ fn static_pixels(window: &[Vec<u8>]) -> Vec<bool> {
         .collect()
 }
 
+/// Which pixels of the scored rows are not in `still` but lie within `RING`
+/// pixels (Chebyshev distance) of one that is: `still` dilated by a
+/// `2 RING + 1` square, minus `still`. Distances stop at the scored rows,
+/// outside which no pixel is known to be static.
+fn ring_pixels(still: &[bool]) -> Vec<bool> {
+    let w = WIDTH as usize;
+    let h = still.len() / w;
+    // whether any of `get(0..len)` within `RING` of each index is set, by a
+    // running count over the window
+    let dilate = |len: usize, get: &dyn Fn(usize) -> bool| -> Vec<bool> {
+        let mut out = vec![false; len];
+        let mut count = 0usize;
+        for k in 0..len + RING {
+            if k < len && get(k) {
+                count += 1;
+            }
+            if k > 2 * RING && get(k - 2 * RING - 1) {
+                count -= 1;
+            }
+            if k >= RING {
+                out[k - RING] = count > 0;
+            }
+        }
+        out
+    };
+    let mut rows = vec![false; still.len()];
+    for y in 0..h {
+        let row = dilate(w, &|x| still[y * w + x]);
+        rows[y * w..(y + 1) * w].copy_from_slice(&row);
+    }
+    let mut ring = vec![false; still.len()];
+    for x in 0..w {
+        for (y, near) in dilate(h, &|y| rows[y * w + x]).into_iter().enumerate() {
+            ring[y * w + x] = near && !still[y * w + x];
+        }
+    }
+    ring
+}
+
 /// Mean of `err(k)` over the channels `k` of the scored rows, at the pixels
 /// `keep` marks when given; `None` when it marks none.
 fn mean_over(channels: usize, keep: Option<&[bool]>, err: impl Fn(usize) -> f64) -> Option<f64> {
@@ -211,27 +256,85 @@ fn mse_blend(prev: &[u8], next: &[u8], real: &[u8], t: f32, keep: Option<&[bool]
     })
 }
 
-/// Sums of per-window PSNRs, averaged at the end: over every window for the
-/// whole frame, over the windows with a static pixel for the static score.
-#[derive(Default, Clone, Copy)]
-struct Sums {
-    all: f64,
-    still: f64,
-    still_windows: usize,
+/// The pixel masks of a window's masked scores: its static pixels and the
+/// ring of moving pixels around them.
+struct Masks {
+    still: Vec<bool>,
+    ring: Vec<bool>,
 }
 
-impl Sums {
-    fn add(&mut self, all: f64, still: Option<f64>) {
-        self.all += psnr_of(all);
-        if let Some(still) = still {
-            self.still += psnr_of(still);
-            self.still_windows += 1;
+impl Masks {
+    fn of(window: &[Vec<u8>]) -> Self {
+        let still = static_pixels(window);
+        let ring = ring_pixels(&still);
+        Self { still, ring }
+    }
+
+    /// `mse` over the whole frame, the static pixels and the ring.
+    fn score(&self, mse: impl Fn(Option<&[bool]>) -> Option<f64>) -> Scores<f64> {
+        Scores {
+            all: mse(None).expect("scored rows"),
+            still: mse(Some(&self.still)),
+            ring: mse(Some(&self.ring)),
+        }
+    }
+}
+
+/// A generated frame's score over the whole frame, and over the static
+/// pixels and the ring when there are any.
+#[derive(Clone, Copy)]
+struct Scores<T> {
+    all: T,
+    still: Option<T>,
+    ring: Option<T>,
+}
+
+/// A sum of per-window PSNRs and the number of windows in it.
+#[derive(Default, Clone, Copy)]
+struct Sum {
+    psnr: f64,
+    windows: usize,
+}
+
+impl Sum {
+    fn add(&mut self, mse: Option<f64>) {
+        if let Some(mse) = mse {
+            self.psnr += psnr_of(mse);
+            self.windows += 1;
         }
     }
 
-    fn mean(&self, windows: usize) -> (f64, Option<f64>) {
-        let still = (self.still_windows > 0).then(|| self.still / self.still_windows as f64);
-        (self.all / windows as f64, still)
+    fn mean(&self) -> Option<f64> {
+        (self.windows > 0).then(|| self.psnr / self.windows as f64)
+    }
+}
+
+/// Sums of per-window PSNRs, averaged at the end: over every window for the
+/// whole frame, over the windows that have any for the static pixels and the
+/// ring.
+#[derive(Default, Clone, Copy)]
+struct Sums {
+    all: Sum,
+    still: Sum,
+    ring: Sum,
+}
+
+impl Sums {
+    fn add(&mut self, mses: Scores<f64>) {
+        self.all.add(Some(mses.all));
+        self.still.add(mses.still);
+        self.ring.add(mses.ring);
+    }
+
+    fn mean(&self) -> Scores<f64> {
+        Scores {
+            all: self
+                .all
+                .mean()
+                .expect("every window scores the whole frame"),
+            still: self.still.mean(),
+            ring: self.ring.mean(),
+        }
     }
 }
 
@@ -265,10 +368,10 @@ impl Config {
 }
 
 /// What one configuration scored: the mean PSNR of each generated frame,
-/// over the whole frame and over its static pixels, and the GPU time per
-/// real frame.
+/// over the whole frame, its static pixels and the ring around them, and the
+/// GPU time per real frame.
 struct Measured {
-    psnr: Vec<(f64, Option<f64>)>,
+    psnr: Vec<Scores<f64>>,
     micros: f64,
 }
 
@@ -316,7 +419,7 @@ fn measure(
     let mut sums = vec![Sums::default(); generated];
     for &j in windows {
         let w = npy.get(j);
-        let still = static_pixels(&w);
+        let masks = Masks::of(&w);
         // real frame 0 only primes the history; frame 1 is the next frame
         // and generates the frames between the two
         let mut cmd = new_cmd();
@@ -337,10 +440,7 @@ fn measure(
         submit_and_wait(gpu, &mut cmd);
         for (i, buffer) in readbacks.iter().enumerate() {
             let frame = rgb(&read_back(gpu, buffer));
-            sums[i].add(
-                mse(&frame, &w[i + 1], None).expect("scored rows"),
-                mse(&frame, &w[i + 1], Some(&still)),
-            );
+            sums[i].add(masks.score(|keep| mse(&frame, &w[i + 1], keep)));
         }
     }
 
@@ -363,7 +463,7 @@ fn measure(
     let repeats = 3;
     let total: std::time::Duration = (0..repeats).map(|_| run()).sum();
     Ok(Measured {
-        psnr: sums.iter().map(|s| s.mean(windows.len())).collect(),
+        psnr: sums.iter().map(Sums::mean).collect(),
         micros: total.as_secs_f64() * 1e6 / (repeats as u64 * frames) as f64,
     })
 }
@@ -384,6 +484,13 @@ struct Report {
     static_windows: usize,
     /// Share of the scored pixels that are static, over all windows.
     static_share: f64,
+    /// The same over the ring around the static pixels.
+    ring_psnr: BTreeMap<(String, String), f64>,
+    /// Windows with at least one ring pixel, which the ring score averages
+    /// over.
+    ring_windows: usize,
+    /// Share of the scored pixels in the ring, over all windows.
+    ring_share: f64,
     /// Rows of the speed table: `x3 tiny`, µs per real frame.
     speed: Vec<(String, f64)>,
 }
@@ -395,15 +502,18 @@ impl Report {
         }
     }
 
-    fn add_psnr(&mut self, case: &str, method: &str, (all, still): (f64, Option<f64>)) {
+    fn add_psnr(&mut self, case: &str, method: &str, scores: Scores<f64>) {
         if !self.cases.iter().any(|c| c == case) {
             self.cases.push(case.to_owned());
         }
         let key = (case.to_owned(), method.to_owned());
-        if let Some(still) = still {
+        if let Some(still) = scores.still {
             self.static_psnr.insert(key.clone(), still);
         }
-        self.psnr.insert(key, all);
+        if let Some(ring) = scores.ring {
+            self.ring_psnr.insert(key.clone(), ring);
+        }
+        self.psnr.insert(key, scores.all);
     }
 
     fn json(&self) -> Value {
@@ -429,6 +539,9 @@ impl Report {
             "static_windows": self.static_windows,
             "static_share": self.static_share,
             "static_psnr_db": table(&self.static_psnr),
+            "ring_windows": self.ring_windows,
+            "ring_share": self.ring_share,
+            "ring_psnr_db": table(&self.ring_psnr),
             "micros_per_real_frame": self.speed.iter().cloned().collect::<BTreeMap<_, _>>(),
         })
     }
@@ -486,6 +599,15 @@ impl Report {
             self.static_windows
         );
         self.print_psnr(&self.static_psnr, "static_psnr_db", earlier);
+
+        println!(
+            "\nPSNR on the ring around the static pixels ({:.1}% of the scored pixels, \
+             moving but within {RING} pixels of a static one), dB, mean over the {} \
+             windows that have any (higher is better)\n",
+            100.0 * self.ring_share,
+            self.ring_windows
+        );
+        self.print_psnr(&self.ring_psnr, "ring_psnr_db", earlier);
 
         println!("\nGPU time per real frame, generated frames included, µs (lower is better)\n");
         let mut rows = vec![vec!["configuration".to_owned(), "µs".to_owned()]];
@@ -654,35 +776,40 @@ fn run(args: Args) -> Result<(), String> {
     let mut repeat = BTreeMap::<_, Sums>::new();
     let mut blend = BTreeMap::<_, Sums>::new();
     let mut static_count = 0usize;
+    let mut ring_count = 0usize;
     let mut scored_count = 0usize;
     for &j in &windows {
         let w = npy.get(j);
-        let still = static_pixels(&w);
-        let count = still.iter().filter(|&&s| s).count();
+        let masks = Masks::of(&w);
+        let count = masks.still.iter().filter(|&&s| s).count();
+        let ring = masks.ring.iter().filter(|&&s| s).count();
         static_count += count;
-        scored_count += still.len();
+        ring_count += ring;
+        scored_count += masks.still.len();
         report.static_windows += usize::from(count > 0);
+        report.ring_windows += usize::from(ring > 0);
         for &n in &args.multipliers {
             for i in 0..n - 1 {
                 let real = &w[i as usize + 1];
                 let t = (i + 1) as f32 / n as f32;
-                repeat.entry((n, i)).or_default().add(
-                    mse(&w[0], real, None).expect("scored rows"),
-                    mse(&w[0], real, Some(&still)),
-                );
-                blend.entry((n, i)).or_default().add(
-                    mse_blend(&w[0], &w[n as usize], real, t, None).expect("scored rows"),
-                    mse_blend(&w[0], &w[n as usize], real, t, Some(&still)),
-                );
+                repeat
+                    .entry((n, i))
+                    .or_default()
+                    .add(masks.score(|keep| mse(&w[0], real, keep)));
+                blend
+                    .entry((n, i))
+                    .or_default()
+                    .add(masks.score(|keep| mse_blend(&w[0], &w[n as usize], real, t, keep)));
             }
         }
     }
     report.static_share = static_count as f64 / scored_count as f64;
+    report.ring_share = ring_count as f64 / scored_count as f64;
     for (&(n, i), v) in &repeat {
-        report.add_psnr(&case(n, i), "repeat", v.mean(windows.len()));
+        report.add_psnr(&case(n, i), "repeat", v.mean());
     }
     for (&(n, i), v) in &blend {
-        report.add_psnr(&case(n, i), "blend", v.mean(windows.len()));
+        report.add_psnr(&case(n, i), "blend", v.mean());
     }
 
     let mut configs = Vec::new();

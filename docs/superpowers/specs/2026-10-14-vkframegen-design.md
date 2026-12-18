@@ -298,8 +298,9 @@ There is no CI; checks run locally (details in AGENTS.md):
   PyTorch, x4 over two real frames, at flow scale 1 and 0.5), `engine_throughput` (frame-time ceiling).
 - `cargo bench`: engine, present path (paced and unpaced) and hook helpers.
 - `cargo xtask eval` (`examples/eval.rs`): the quality (PSNR to the recorded
-  frames of the held-out windows, over the whole frame and over the pixels
-  that stay static through the window, next to repeat-previous and blend
+  frames of the held-out windows, over the whole frame, over the pixels
+  that stay static through the window and over the ring of moving pixels
+  within 8 pixels of them, next to repeat-previous and blend
   baselines) and speed of `lsfg` and `tiny` (at each flow scale) at
   multipliers 2 to 4, through the engine's chains; JSON output and a
   comparison with an earlier run. It needs a device and the dataset of
