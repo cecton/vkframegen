@@ -135,9 +135,12 @@ class TinyIFNet(nn.Module):
     def forward(self, a, b, t=0.5, scale=1, static_copy=False):
         """`scale`: run the network on both frames reduced `scale` times by a
         box filter (a power of two, the engine's flow scale) and warp the
-        full frames. `static_copy`: copy `a` where the two frames do not
-        differ, as the engine's `tiny_blend` does (`static_weight`); training
-        leaves it off, the fixture turns it on to match the engine."""
+        full frames. `static_copy`: as the engine's `tiny_blend` does,
+        weight each frame's warp by how far its source is from a static pixel
+        (`STATIC_OCCLUDE`) and copy `a` where the two frames do not differ
+        (`STATIC_COPY`), both from `static_weight` rounded to the 8 bits the
+        engine stores it in; training leaves it off, the fixture turns it on
+        to match the engine."""
         if scale > 1:
             fa, fb = self.encoder(F.avg_pool2d(a, scale)), self.encoder(F.avg_pool2d(b, scale))
         else:
@@ -159,10 +162,21 @@ class TinyIFNet(nn.Module):
         k = 2 ** prev * scale  # the flow is in pixels of level `prev`
         flow = F.interpolate(flow, scale_factor=k, mode="bilinear", align_corners=False) * k
         m = torch.sigmoid(F.interpolate(mask, scale_factor=k, mode="bilinear", align_corners=False))
-        out = m * warp(a, flow[:, :2]) + (1 - m) * warp(b, flow[:, 2:])
+        wa, wb = warp(a, flow[:, :2]), warp(b, flow[:, 2:])
+        out = m * wa + (1 - m) * wb
         if static_copy:
-            out = out + (a - out) * static_weight(a, b)
+            still = torch.round(static_weight(a, b) * 255) / 255
+            ka = m * (1 - warp(still, flow[:, :2]))
+            kb = (1 - m) * (1 - warp(still, flow[:, 2:]))
+            k = ka + kb
+            out = torch.where(k >= OCCLUDE_MIN, (wa * ka + wb * kb) / k.clamp_min(OCCLUDE_MIN), out)
+            out = out + (a - out) * still
         return out, flow, m
+
+
+# below this sum of the two warps' weights both sources are static, and the
+# mask is kept (`OCCLUDE_MIN` in shaders/fgi/src/tiny.rs)
+OCCLUDE_MIN = 1e-3
 
 
 def static_weight(a, b, lo=2 / 255, hi=8 / 255):

@@ -30,10 +30,11 @@ Four blocks then estimate, from 1/32 to 1/4 of the frame, two motion fields
 in the next one) and a blend mask, each block reading both frames' features
 warped by the estimate of the block before, that estimate, and `t`. The
 generated frame is both frames warped by their motion field and blended by the
-mask, and in the engine the static pixels are then copied from the first input
-frame (below). The blocks depend on `t`, so they run once per generated frame;
-the only full-resolution work is the encoder's first average and that final
-warp, blend and copy.
+mask; in the engine each warp is first weighted away from the pixels that are
+static in the two frames, and the static pixels are then copied from the first
+input frame (below). The blocks depend on `t`, so they run once per generated
+frame; the only full-resolution work is the encoder's first average, the static
+map (once per real frame) and that final warp, blend and copy.
 
 `shaders/fgi/src/tiny.rs` runs the same network as compute shaders, and
 `tests/tiny_parity.rs` checks the engine against PyTorch.
@@ -45,7 +46,7 @@ warp, blend and copy.
 | Parameters    | 62,356                                                                                                                                                                                                                                                                                                                                                                    |
 | Cost at 1080p | 0.15 G multiply-adds per real frame (the encoder), 0.47 G per generated frame (convolutions only)                                                                                                                                                                                                                                                                         |
 | Engine time   | GPU time per real frame on an idle RX 6900 XT, generated frames included (`cargo xtask eval`): x2 320 µs, x3 608 µs, x4 917 µs, with the static copy (289, 553, 813 µs without); at flow scale 0.5 248, 468, 700 µs (213, 404, 592 µs without). LSFG in the same run: 419, 710, 1004 µs; at flow scale 0.5: 290, 527, 764 µs. The previous shape took 348, 664 and 992 µs |
-| VRAM at 1080p | 31.6 MiB for its own images, 8.7 MiB at flow scale 0.5 (LSFG: 36.7 MiB, 9.6 MiB at flow scale 0.5), plus the frame copies every model keeps: two input frames and one output frame per generated frame, about 16 MiB each (8 MiB with `VKFRAMEGEN_HDR=1`)                                                                                                                 |
+| VRAM at 1080p | 33.6 MiB for its own images, 10.7 MiB at flow scale 0.5 (LSFG: 36.7 MiB, 9.6 MiB at flow scale 0.5), plus the frame copies every model keeps: two input frames and one output frame per generated frame, about 16 MiB each (8 MiB with `VKFRAMEGEN_HDR=1`)                                                                                                                |
 | Output        | the frame at any time between two real frames (every multiplier)                                                                                                                                                                                                                                                                                                          |
 | Training data | 345 windows of five consecutive frames from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8)                                                                                                                                                                                                                                                                 |
 | Teacher       | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training                                                                                                                                                                                                                                                                                                 |
@@ -116,6 +117,19 @@ semi-transparent or animated HUD elements, whose pixels change between
 frames. The thresholds were not checked on the `VKFRAMEGEN_HDR=1` path, where
 frames are floating point. `compare.py`, `probes.py` and `train.py` still
 score with the copy off.
+
+The background next to a static HUD still picks up its colour, where a warp
+samples a HUD pixel. `STATIC_OCCLUDE` (also under `static_copy`) therefore
+weights each frame's warp by one minus the static map at its source, on the
+grounds that with linear motion the other frame's source is usually on the
+background. On the same 150 windows it lowers every score: with it on,
+`tiny` loses 0.02 to 0.03 dB over the whole frame (0.03 to 0.05 at flow scale
+0.5), 0.08 to 0.12 dB on the ring of moving pixels within 8 pixels of a
+static one (`cargo xtask eval`'s third table; 0.08 to 0.14 at 0.5), and 0.20
+to 0.46 dB on the static pixels (0.30 to 0.63 at 0.5), for 3 to 12 µs per
+real frame at x2 to x4. The static map marks still scenery as well as HUD (a third
+of the scored pixels), and a moving object's background often lies in such
+still scenery, where turning away from it is wrong.
 
 The previous `tiny`, without encoder or timestep (x2 only, 30 minutes of
 training on triplets), scored 28.73 dB at x2 and 26.24 dB at x4's t = 1/2 on

@@ -58,7 +58,7 @@ pub const DELTA: [&[u8]; 10] = [
 pub const GENERATE: &[u8] = include_bytes!("../shaders/generate.spv");
 
 /// The `tiny` network's modules (`fgi::pass::tiny`), by entry point name.
-pub const TINY: [(&std::ffi::CStr, &[u8]); 27] = [
+pub const TINY: [(&std::ffi::CStr, &[u8]); 28] = [
     (
         c"tiny_e2_down",
         include_bytes!("../shaders/tiny_e2_down.spv"),
@@ -133,6 +133,7 @@ pub const TINY: [(&std::ffi::CStr, &[u8]); 27] = [
         include_bytes!("../shaders/tiny_b3_res1.spv"),
     ),
     (c"tiny_b3_up", include_bytes!("../shaders/tiny_b3_up.spv")),
+    (c"tiny_still", include_bytes!("../shaders/tiny_still.spv")),
     (c"tiny_blend", include_bytes!("../shaders/tiny_blend.spv")),
 ];
 

@@ -80,7 +80,7 @@ The copy adds 0.12 to 0.25 dB to the whole frame at flow scale 1 and 0.45 to
 help semi-transparent or animated HUD elements, whose pixels change between the
 frames, nor heavy film grain.
 
-At 1080p its own images take 31.6 MiB of video memory (8.7 MiB at flow scale
+At 1080p its own images take 33.6 MiB of video memory (10.7 MiB at flow scale
 0.5), against 36.7 MiB for LSFG (9.6 MiB at flow scale 0.5); every model also keeps two input frames and
 one output frame per generated frame, about 16 MiB each (8 MiB with
 `VKFRAMEGEN_HDR=1`).

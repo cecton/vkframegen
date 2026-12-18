@@ -9,8 +9,9 @@
 //! previous frame's, encoded one frame earlier, in the other (frame 0
 //! encodes both). Per generated frame it runs the four refinement blocks at
 //! that frame's timestamp and warps and blends into its output
-//! (`dispatch_pass`, one command buffer per pass), so it supports every
-//! multiplier.
+//! (`dispatch_pass`, one command buffer per pass), reading how static each
+//! pixel is from the map `tiny_still` writes once per real frame, so it
+//! supports every multiplier.
 
 use ash::vk;
 
@@ -55,6 +56,9 @@ const PER_GROUP_FROM_LEVEL: usize = 5;
 
 /// Format of every intermediate image (pyramid, features, estimates).
 const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
+/// Format of `tiny_still`'s map: one weight from 0 to 1 per pixel of the
+/// frame, which 8 bits hold closely enough for a blend weight.
+const STILL_FORMAT: vk::Format = vk::Format::R8_UNORM;
 
 /// Descriptor-type table of each `tiny` shader, in binding order.
 pub(crate) fn tiny_shader_table(name: &str) -> Option<Vec<(usize, vk::DescriptorType)>> {
@@ -76,10 +80,11 @@ pub(crate) fn tiny_shader_table(name: &str) -> Option<Vec<(usize, vk::Descriptor
             (6, D::SAMPLED_IMAGE),
             (BLOCK_INPUT_GROUPS[1], D::STORAGE_IMAGE),
         ],
+        "tiny_still" => vec![(2, D::SAMPLED_IMAGE), (1, D::STORAGE_IMAGE)],
         "tiny_blend" => vec![
             (1, D::UNIFORM_BUFFER),
             (1, D::SAMPLER),
-            (4, D::SAMPLED_IMAGE),
+            (5, D::SAMPLED_IMAGE),
             (1, D::STORAGE_IMAGE),
         ],
         _ => {
@@ -142,10 +147,14 @@ fn level_extents(frame: vk::Extent2D, scale: u32) -> Vec<vk::Extent2D> {
 }
 
 fn image(device: &Device, extent: vk::Extent2D) -> Result<Image> {
+    image_of(device, extent, FORMAT)
+}
+
+fn image_of(device: &Device, extent: vk::Extent2D, format: vk::Format) -> Result<Image> {
     Image::new(
         device,
         extent,
-        FORMAT,
+        format,
         vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED,
         vk::ImageAspectFlags::COLOR,
     )
@@ -315,6 +324,8 @@ pub struct Tiny {
     /// parity's feature slot (the next frame is `in_img_0` on even frames,
     /// like the LSFG chain).
     encode: [Vec<Step>; 2],
+    /// How static each pixel is between the two frames, for the blend.
+    still: Step,
     /// Each block's convolutions, shared by the generated frames.
     blocks: Vec<Vec<Step>>,
     passes: Vec<Pass>,
@@ -409,6 +420,16 @@ impl Tiny {
             Ok(steps)
         };
         let encode = [encode_for(0)?, encode_for(1)?];
+        let still = image_of(device, extents[0], STILL_FORMAT)?;
+        let still_step = b.dispatch(
+            "tiny_still",
+            None,
+            false,
+            &[in_img_0, in_img_1],
+            &[&still],
+            extents[0],
+            1,
+        )?;
 
         // the four blocks' images and convolutions; `estimate` is the
         // (flow, mask) of the block before
@@ -492,7 +513,7 @@ impl Tiny {
                     "tiny_blend",
                     &cb,
                     true,
-                    &[prev, next, &flow, &mask],
+                    &[prev, next, &flow, &mask, &still],
                     &[out],
                     extents[0],
                 )
@@ -505,13 +526,15 @@ impl Tiny {
 
         Ok(Self {
             encode,
+            still: still_step,
             blocks,
             passes,
         })
     }
 
     /// The new frame's features, once per real frame (both frames' on frame
-    /// 0, when the previous frame has none yet).
+    /// 0, when the previous frame has none yet), and how static each pixel
+    /// is between it and the previous frame.
     pub fn dispatch_frame(&self, buf: &CommandBuffer, frame_count: u64) -> Result<()> {
         let parity = (frame_count % 2) as usize;
         if frame_count == 0 {
@@ -522,7 +545,7 @@ impl Tiny {
         for step in &self.encode[parity] {
             step.record(buf)?;
         }
-        Ok(())
+        self.still.record(buf)
     }
 
     /// The four blocks at generated frame `pass_idx`'s timestamp, then the
