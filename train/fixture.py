@@ -8,8 +8,8 @@ frames between them, which x4 generates at times 1/4, 1/2 and 3/4.
 `torch_rev_i` its frame at time i/4 from `next` back to `prev`, both rounded
 to 8 bits; `torch_fs2_i` and `torch_fs2_rev_i` the same at flow scale 0.5
 (the network on both frames reduced twice, its flow upsampled x8 to warp the
-full frames). Every PyTorch frame turns its warps away from static pixels
-and copies the static pixels as the engine does (`static_copy`). The
+full frames). Every PyTorch frame copies the static pixels as the engine
+does (`static_copy`), without the occlusion weighting the engine ships off. The
 `tiny_parity` test runs the engine's shaders on the same frames, in both
 directions, and compares. The crop is a multiple of 128 on both sides, so
 every pyramid level halves exactly at both flow scales and PyTorch and the

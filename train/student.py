@@ -132,15 +132,16 @@ class TinyIFNet(nn.Module):
                 out.append((sa * sb).mean(1, keepdim=True))
         return out
 
-    def forward(self, a, b, t=0.5, scale=1, static_copy=False):
+    def forward(self, a, b, t=0.5, scale=1, static_copy=False, static_occlude=False):
         """`scale`: run the network on both frames reduced `scale` times by a
         box filter (a power of two, the engine's flow scale) and warp the
-        full frames. `static_copy`: as the engine's `tiny_blend` does,
-        weight each frame's warp by how far its source is from a static pixel
-        (`STATIC_OCCLUDE`) and copy `a` where the two frames do not differ
-        (`STATIC_COPY`), both from `static_weight` rounded to the 8 bits the
-        engine stores it in; training leaves it off, the fixture turns it on
-        to match the engine."""
+        full frames. `static_copy`: as the engine's `tiny_blend` does, copy
+        `a` where the two frames do not differ (`STATIC_COPY`), from
+        `static_weight` rounded to the 8 bits the engine stores it in;
+        training leaves it off, the fixture turns it on to match the engine.
+        `static_occlude` (only with `static_copy`): also weight each frame's
+        warp by how far its source is from a static pixel, as the engine
+        would with `STATIC_OCCLUDE`, which ships off."""
         if scale > 1:
             fa, fb = self.encoder(F.avg_pool2d(a, scale)), self.encoder(F.avg_pool2d(b, scale))
         else:
@@ -166,10 +167,11 @@ class TinyIFNet(nn.Module):
         out = m * wa + (1 - m) * wb
         if static_copy:
             still = torch.round(static_weight(a, b) * 255) / 255
-            ka = m * (1 - warp(still, flow[:, :2]))
-            kb = (1 - m) * (1 - warp(still, flow[:, 2:]))
-            k = ka + kb
-            out = torch.where(k >= OCCLUDE_MIN, (wa * ka + wb * kb) / k.clamp_min(OCCLUDE_MIN), out)
+            if static_occlude:
+                ka = m * (1 - warp(still, flow[:, :2]))
+                kb = (1 - m) * (1 - warp(still, flow[:, 2:]))
+                k = ka + kb
+                out = torch.where(k >= OCCLUDE_MIN, (wa * ka + wb * kb) / k.clamp_min(OCCLUDE_MIN), out)
             out = out + (a - out) * still
         return out, flow, m
 

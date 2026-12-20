@@ -30,9 +30,8 @@ Four blocks then estimate, from 1/32 to 1/4 of the frame, two motion fields
 in the next one) and a blend mask, each block reading both frames' features
 warped by the estimate of the block before, that estimate, and `t`. The
 generated frame is both frames warped by their motion field and blended by the
-mask; in the engine each warp is first weighted away from the pixels that are
-static in the two frames, and the static pixels are then copied from the first
-input frame (below). The blocks depend on `t`, so they run once per generated
+mask; in the engine the pixels that are static in the two frames are then
+copied from the first input frame (below). The blocks depend on `t`, so they run once per generated
 frame; the only full-resolution work is the encoder's first average, the static
 map (once per real frame) and that final warp, blend and copy.
 
@@ -119,17 +118,20 @@ frames are floating point. `compare.py`, `probes.py` and `train.py` still
 score with the copy off.
 
 The background next to a static HUD still picks up its colour, where a warp
-samples a HUD pixel. `STATIC_OCCLUDE` (also under `static_copy`) therefore
-weights each frame's warp by one minus the static map at its source, on the
-grounds that with linear motion the other frame's source is usually on the
-background. On the same 150 windows it lowers every score: with it on,
+samples a HUD pixel. `STATIC_OCCLUDE` (`static_occlude` in
+`TinyIFNet.forward`) was tried for this and is off: it weights each frame's
+warp by one minus the static map at its source, on the grounds that with
+linear motion the other frame's source is usually on the background. On the
+same 150 windows it lowers every score: with it on,
 `tiny` loses 0.02 to 0.03 dB over the whole frame (0.03 to 0.05 at flow scale
 0.5), 0.08 to 0.12 dB on the ring of moving pixels within 8 pixels of a
 static one (`cargo xtask eval`'s third table; 0.08 to 0.14 at 0.5), and 0.20
 to 0.46 dB on the static pixels (0.30 to 0.63 at 0.5), for 3 to 12 µs per
 real frame at x2 to x4. The static map marks still scenery as well as HUD (a third
 of the scored pixels), and a moving object's background often lies in such
-still scenery, where turning away from it is wrong.
+still scenery: where a moving object uncovers that background, the still
+source is the correct one, and turning away from it pushes the moving object
+into it.
 
 The previous `tiny`, without encoder or timestep (x2 only, 30 minutes of
 training on triplets), scored 28.73 dB at x2 and 26.24 dB at x4's t = 1/2 on

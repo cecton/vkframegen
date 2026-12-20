@@ -101,10 +101,10 @@ crate `shaders/fgi` into one SPIR-V module per entry point under `src/shaders/`
   writes, to an R8 map of the frame, how static each pixel is between the two
   real frames (largest difference over a 3×3 neighbourhood, fading from 2/255
   to 8/255). `tiny_blend` copies those pixels instead of warping them, since
-  the coarse motion field blurs a static HUD (`STATIC_COPY`), and weights each
-  frame's warp by one minus the map at its source, renormalised, keeping the
-  mask where both sources are static (`STATIC_OCCLUDE`), so the HUD does not
-  leak into the background moving past it.
+  the coarse motion field blurs a static HUD (`STATIC_COPY`). `STATIC_OCCLUDE`,
+  which would weight each frame's warp by one minus the map at its source, is
+  off: it measured worse, because the map also marks still scenery, the
+  correct source where a moving object uncovers the background.
 
 Nothing is translated at app runtime.
 
