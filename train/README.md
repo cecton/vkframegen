@@ -263,7 +263,12 @@ cargo xtask eval --out eval.json   # quality and speed of the models, through th
   shape from the checkpoint, not from a `result.json`). `--corr R` gives each block the local correlation of
   its two frames' features over a (2R+1)² neighbourhood, the channel mean of
   `a(x - d) * b(x + d)`; `--mask-w` (default 0.1) weighs the term that pulls
-  the mask towards RIFE's.
+  the mask towards RIFE's. `--aug P` (default 0) gives each crop, with
+  probability P, one random photometric change shared by its three frames:
+  contrast lowered to 0.4 to 1 times around the crop's mean, a gamma of 0.7 to
+  1.4, up to half of the colour replaced by luma, and half the time a Gaussian
+  blur of sigma 0 to 1.5 px. It makes sharp footage look like soft,
+  low-contrast footage; no pixel moves, so the teacher's targets stay valid.
 - `compare.py MODEL.pt ...` scores checkpoints and the blend on
   `data/test.npy`, per case and split by recording, in PyTorch: the way to
   rank models whose shaders do not exist. `probes.py motion MODEL.pt` and

@@ -12,7 +12,12 @@ horizontally at random; AdamW, learning rate on a cosine from `--lr` (3e-4)
 to 1e-5 over the budget. The motion distillation weight fades from 0.01 to
 0.001, so the teacher guides the start and the real frame decides the end.
 
-usage: train.py [--root DIR] NAME [--seconds S] [--lr LR] [--init MODEL.pt] [--levels ...] [--chans ...] [--nres N] [--feat F] [--corr R] [--mask-w W]
+`--aug P` gives each crop, with probability P, one random photometric change
+shared by its three frames (see `photometric`), so sharp footage also teaches
+the network soft, low-contrast images. No pixel moves, so the teacher's
+targets stay valid.
+
+usage: train.py [--root DIR] NAME [--seconds S] [--lr LR] [--init MODEL.pt] [--levels ...] [--chans ...] [--nres N] [--feat F] [--corr R] [--mask-w W] [--aug P]
 """
 
 import argparse
@@ -29,6 +34,35 @@ from student import TinyIFNet
 
 B, S = 8, 512
 CASE_P = np.array([0.4] + [0.12] * (len(CASES) - 1))
+LUMA = torch.tensor([0.2126, 0.7152, 0.0722])[:, None, None]
+
+
+def blur(x, sigma):
+    r = int(np.ceil(3 * sigma))
+    k = torch.exp(-torch.arange(-r, r + 1, device=x.device, dtype=x.dtype) ** 2 / (2 * sigma**2))
+    k = (k / k.sum()).repeat(x.shape[1], 1)
+    x = F.conv2d(F.pad(x, (r, r, 0, 0), mode="reflect"), k[:, None, None, :], groups=x.shape[1])
+    return F.conv2d(F.pad(x, (0, 0, r, r), mode="reflect"), k[:, None, :, None], groups=x.shape[1])
+
+
+def photometric(x, p):
+    """Applies, to each crop of `x` (B x frames x RGB x H x W) with probability
+    `p`, one photometric change in place. The change is shared by the crop's
+    frames: one that differed between frames would read as motion, which the
+    teacher's targets do not contain."""
+    if not p:  # draw nothing, so runs without it keep their random sequence
+        return x
+    for i in np.flatnonzero(np.random.rand(len(x)) < p):
+        y = x[i]
+        m = y.mean()
+        y = m + np.random.uniform(0.4, 1) * (y - m)
+        y = y.clamp(0, 1) ** np.random.uniform(0.7, 1.4)
+        w = np.random.uniform(0, 0.5)
+        y = (1 - w) * y + w * (y * LUMA.to(y)).sum(1, keepdim=True)
+        if np.random.rand() < 0.5 and (sigma := np.random.uniform(0, 1.5)) > 0.05:
+            y = blur(y, sigma)
+        x[i] = y.clamp(0, 1)
+    return x
 
 
 def main():
@@ -44,6 +78,7 @@ def main():
     parser.add_argument("--feat", type=int, default=4)
     parser.add_argument("--corr", type=int, default=0)
     parser.add_argument("--mask-w", type=float, default=0.1)
+    parser.add_argument("--aug", type=float, default=0, help="probability of a photometric change per crop")
     args = parser.parse_args()
     out = f"{args.root}/runs/{args.name}"
     os.makedirs(out, exist_ok=True)
@@ -82,7 +117,7 @@ def main():
             np.stack([targets[j, c, :, y // 2:(y + S) // 2, x // 2:(x + S) // 2] for j, c, y, x in zip(js, cs, ys, xs)])
         ).to(DEV).float()
         t = torch.tensor([CASES[c][1] / CASES[c][0] for c in cs], device=DEV)
-        img = img.permute(0, 1, 4, 2, 3).float().div(255)  # B x 3 frames x C x H x W
+        img = photometric(img.permute(0, 1, 4, 2, 3).float().div(255), args.aug)  # B x 3 frames x C x H x W
         a, g, b = img[:, 0], img[:, 1], img[:, 2]
         if np.random.rand() < 0.5:  # time reversal: swap ends and flows, invert the mask and t
             a, b, t = b, a, 1 - t
@@ -135,6 +170,7 @@ def main():
         "feat": args.feat,
         "corr": args.corr,
         "mask_w": args.mask_w,
+        "aug": args.aug,
         "macs_encoder": macs_encoder,
         "macs_pass": macs_pass,
         "steps": step,
