@@ -180,7 +180,7 @@ takes about 22 GB.
 RIFE 4.6 from the Practical-RIFE project (MIT licence), as packaged by the
 Bash2X/RIFE-Models mirror. Each root the scripts use needs its own `rife46/`,
 since `common.teacher` reads `{root}/rife46`: `$VKFG_TRAIN_ROOT` for the
-Pipeline, and `v2` and `v3` for the experiments. The commands download it into
+Pipeline, and `v2`, `v3` and `v4` for the experiments. The commands download it into
 `$VKFG_TRAIN_ROOT` and link it into the experiment roots (or copy it):
 
 ```sh
@@ -188,9 +188,10 @@ mkdir -p "$VKFG_TRAIN_ROOT/rife46" && cd "$VKFG_TRAIN_ROOT/rife46"
 curl -L -o RIFE_v4.6.zip https://huggingface.co/Bash2X/RIFE-Models/resolve/main/RIFE_v4.6.zip
 sha256sum RIFE_v4.6.zip   # 9ca89704081b666c781c597a76e958f3b64ce2bc6129e9b6e53ec2e55bbbfe41
 unzip RIFE_v4.6.zip       # IFNet_HDv3.py and flownet.pkl, which common.teacher loads
-mkdir -p "$VKFG_TRAIN_ROOT/v2" "$VKFG_TRAIN_ROOT/v3"
+mkdir -p "$VKFG_TRAIN_ROOT/v2" "$VKFG_TRAIN_ROOT/v3" "$VKFG_TRAIN_ROOT/v4"
 ln -s "$VKFG_TRAIN_ROOT/rife46" "$VKFG_TRAIN_ROOT/v2/rife46"
 ln -s "$VKFG_TRAIN_ROOT/rife46" "$VKFG_TRAIN_ROOT/v3/rife46"
+ln -s "$VKFG_TRAIN_ROOT/rife46" "$VKFG_TRAIN_ROOT/v4/rife46"
 ```
 
 ## Recording
@@ -204,6 +205,10 @@ cases for 60, 40 and 30 fps games. What matters:
   between two others equals a neighbour. `dataset.py` skips windows with a
   repeated frame,
   but a steady 120 fps keeps more of them.
+- Varied games: a few minutes each of games that look different (contrast,
+  sharpness, colour, HUD) add more than further sessions of a game already
+  recorded. v3's five extra Helldivers 2 sessions did not help it (from
+  scratch it scored lower; see "Experiments").
 - Near-lossless encoding: the model learns the encoder's artefacts too.
 - No performance overlay, which the layer never sees in a game. The shipped
   model's recording has one in its top 48 rows, so the scores leave those rows
@@ -217,7 +222,7 @@ repository.
 
 This recipe builds the default root, `$VKFG_TRAIN_ROOT`, which every script
 that takes `--root` uses when it is not given. The experiments below have their own roots
-(`$VKFG_TRAIN_ROOT/v2`, `v3`).
+(`$VKFG_TRAIN_ROOT/v2`, `v3`, `v4`).
 
 ```sh
 cd train
@@ -270,7 +275,7 @@ cargo xtask eval --out eval.json   # quality and speed of the models, through th
 
 ```sh
 REC=~/Recordings                  # the recordings' directory
-# each experiment has its own root, $VKFG_TRAIN_ROOT/v2 or /v3: the data goes
+# each experiment has its own root, $VKFG_TRAIN_ROOT/v2, /v3 or /v4: the data goes
 # under it, and every later script of that experiment takes the same --root
 # v2, the shipped model's: one recording, two time ranges (345 / 57 windows)
 python dataset.py --root "$VKFG_TRAIN_ROOT/v2" --train $REC/Video_2026-10-21_13-32-59.mp4:30-590 --test $REC/Video_2026-10-21_13-32-59.mp4:600-700
@@ -283,10 +288,16 @@ python dataset.py --root "$VKFG_TRAIN_ROOT/v3" --train-windows 1500 --test-windo
     --train $REC/Video_2026-11-05_15-11-27.mp4 --train $REC/Video_2026-11-05_15-49-50.mp4 \
     --test $REC/Video_2026-11-23_15-18-04_cut.mp4 --test $REC/Video_2026-11-09_16-11-28.mp4:600-3200
 python teacher.py --root "$VKFG_TRAIN_ROOT/v3"
+# v4: v2's Helldivers 2 range and Subnautica 2 (177 / 163 train windows), held
+# out: the last five minutes of the Subnautica 2 recording (110 windows)
+python dataset.py --root "$VKFG_TRAIN_ROOT/v4" --train-windows 340 --test-windows 150 \
+    --train $REC/Video_2026-10-21_13-32-59.mp4:30-590 --train $REC/Video_2026-12-20_19-28-50.mp4:0-880 \
+    --test $REC/Video_2026-12-20_19-28-50.mp4:900-1212
+python teacher.py --root "$VKFG_TRAIN_ROOT/v4"
 ```
 
-v2 takes 22 GB, v3 about 98 GB with its teacher targets. v3 is bigger than
-the page cache, so training read the disk and made 3.5 steps/s instead of
+v2 takes 22 GB, v4 23 GB, v3 about 98 GB with its teacher targets. v3 is bigger
+than the page cache, so training read the disk and made 3.5 steps/s instead of
 25: train on v2 unless the data is what is being tested.
 
 Training uses the whole GPU for its duration: do not run a game or a GPU test
@@ -364,6 +375,31 @@ Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
   ```
 
   A run on another GPU or with another step count will not match it exactly.
+- **Subnautica 2: retraining on a mix gains there and loses on Helldivers 2,
+  so nothing shipped.** The shipped `tiny` gains least over the blend on
+  Subnautica 2's soft, low-contrast underwater footage.
+  Measured on 40 test windows per test set, between frames 0 and 2: Subnautica 2 has half the edge strength of v3's test
+  set (mean luma gradient 2.41 against 4.55) and changes less between frames
+  (mean |difference| 4.86 against 5.94). It is not faster. Weak features,
+  not long motion, are what fail. Two runs on v4, both
+  `--feat 8 --corr 1 --mask-w 0`: `r1` fine-tunes the shipped weights
+  (`--init models/tiny.pt --lr 1e-4 --seconds 5400`; a GPU page fault killed
+  it at 4269 s, so its scores are from the step-96,000 checkpoint, the curve
+  flat at 33.2 dB by then), and `r0` trains from scratch (`--seconds 10800`,
+  225,601 steps). `compare.py`, x2 / x4 t = 1/2, shipped / `r1` / `r0`:
+
+  | test set                      | x2                        | x4 1/2                    |
+  | ----------------------------- | ------------------------- | ------------------------- |
+  | Subnautica 2 (v4, 110)        | 32.86 / 33.21 / **33.32** | 30.08 / 30.32 / **30.35** |
+  | Helldivers 2, 23 Nov (v3, 74) | **32.13** / 31.91 / 31.97 | **29.33** / 29.05 / 29.10 |
+  | Species: Unknown (v3, 76)     | **33.47** / 33.45 / 33.30 | **30.55** / 30.50 / 30.42 |
+
+  Both gain 0.1 to 0.5 dB on Subnautica 2 in every case and lose 0.15 to 0.36
+  dB on the 23 Nov Helldivers 2 session in every case, past the 0.1 dB a new
+  model may lose on v3 to ship. The network trades one look for the other
+  rather than learning both: at 62k parameters it may be short of capacity
+  rather than of data, which no wider run has tested yet. Next to try: a wider
+  network, or weighting the Subnautica windows less.
 - **Not tried:** `--corr 2`, and a sixth pyramid level for fast motion (it
   needs padding to 128, `common.pad64` pads to 64).
 
@@ -372,7 +408,7 @@ Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
 1. Clone the repository and create the venv (Setup), at any path.
 2. Copy the recordings (`rsync`): nothing can be rebuilt without them.
 3. To skip the slow steps, also copy `$VKFG_TRAIN_ROOT/v2/data` (22 GB) and
-   `$VKFG_TRAIN_ROOT/rife46/` and link it into `v2` and `v3` as in "Teacher",
+   `$VKFG_TRAIN_ROOT/rife46/` and link it into `v2`, `v3` and `v4` as in "Teacher",
    or download RIFE with the commands of "Teacher" (which also links it). Otherwise run `dataset.py` (see
    the command lines above) and `teacher.py`, which takes hours. A copied cache without `data/train_teacher.done` needs
    that file to contain the number of train windows (345 for v2).
