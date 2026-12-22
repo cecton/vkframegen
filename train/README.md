@@ -40,23 +40,23 @@ map (once per real frame) and that final warp, blend and copy.
 
 ## Model card
 
-|               |                                                                                                                                                                                                                                                                                                                                                                           |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Parameters    | 62,356                                                                                                                                                                                                                                                                                                                                                                    |
-| Cost at 1080p | 0.15 G multiply-adds per real frame (the encoder), 0.47 G per generated frame (convolutions only)                                                                                                                                                                                                                                                                         |
-| Engine time   | GPU time per real frame on an idle RX 6900 XT, generated frames included (`cargo xtask eval`): x2 320 µs, x3 608 µs, x4 917 µs, with the static copy (289, 553, 813 µs without); at flow scale 0.5 248, 468, 700 µs (213, 404, 592 µs without). LSFG in the same run: 419, 710, 1004 µs; at flow scale 0.5: 290, 527, 764 µs. The previous shape took 348, 664 and 992 µs |
-| VRAM at 1080p | 33.6 MiB for its own images, 10.7 MiB at flow scale 0.5 (LSFG: 36.7 MiB, 9.6 MiB at flow scale 0.5), plus the frame copies every model keeps: two input frames and one output frame per generated frame, about 16 MiB each (8 MiB with `VKFRAMEGEN_HDR=1`)                                                                                                                |
-| Output        | the frame at any time between two real frames (every multiplier)                                                                                                                                                                                                                                                                                                          |
-| Training data | 345 windows of five consecutive frames from one 1080p 120 fps Helldivers 2 recording (minutes 0.5 to 9.8)                                                                                                                                                                                                                                                                 |
-| Teacher       | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training                                                                                                                                                                                                                                                                                                 |
-| Training      | 3 hours on the RX 6900 XT, 201,488 steps, `--feat 8 --corr 1 --mask-w 0` (`models/result.json` has the log)                                                                                                                                                                                                                                                               |
+|               |                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Parameters    | 62,356                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Cost at 1080p | 0.15 G multiply-adds per real frame (the encoder), 0.47 G per generated frame (convolutions only)                                                                                                                                                                                                                                                                                                                      |
+| Engine time   | GPU time per real frame on an idle RX 6900 XT, generated frames included (`cargo xtask eval`): x2 328 µs, x3 581 µs, x4 849 µs, with the static copy (325, 578, 845 µs with `STATIC_COPY` off; `tiny_still` runs either way); at flow scale 0.5 255, 436, 635 µs (255, 434, 630 µs without). LSFG in the same run: 406, 716, 1012 µs; at flow scale 0.5: 292, 533, 765 µs. The previous shape took 348, 664 and 992 µs |
+| VRAM at 1080p | 33.6 MiB for its own images, 10.7 MiB at flow scale 0.5 (LSFG: 36.7 MiB, 9.6 MiB at flow scale 0.5), plus the frame copies every model keeps: two input frames and one output frame per generated frame, about 16 MiB each (8 MiB with `VKFRAMEGEN_HDR=1`)                                                                                                                                                             |
+| Output        | the frame at any time between two real frames (every multiplier)                                                                                                                                                                                                                                                                                                                                                       |
+| Training data | 340 windows of five consecutive frames from two 1080p 120 fps recordings (the v4 dataset): 177 from Helldivers 2 (minutes 0.5 to 9.8) and 163 from Subnautica 2 (minutes 0 to 14.7)                                                                                                                                                                                                                                    |
+| Teacher       | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training                                                                                                                                                                                                                                                                                                                                              |
+| Training      | 6 hours on the RX 6900 XT, 486,381 steps, `--feat 8 --corr 1 --mask-w 0` (`models/result.json` has the log)                                                                                                                                                                                                                                                                                                            |
 
 Each window gives six training cases (`common.CASES`): the frames 2 apart with
 the one between (x2 at 60 fps), 3 apart with the two between (x3 at 40 fps),
 and 4 apart with the three between (x4 at 30 fps). Training draws the x2 case
 40% of the time, as x2 is the default.
 
-Quality on 57 held-out windows of the same recording (minutes 10 to 11.7),
+Quality on 57 held-out windows of the Helldivers 2 recording (minutes 10 to 11.7),
 PSNR in dB to the real frame, rows 48 to 1072 (the recording's performance
 overlay strip is left out). `tiny` and the LSFG shaders are scored through the
 engine at 1080p by `cargo xtask eval`, RIFE 4.6 in PyTorch by `teacher.py`. The
@@ -66,37 +66,37 @@ is with it:
 
 | case        | repeat previous | blend | `tiny` | `tiny`, flow scale 0.5 | LSFG  | LSFG, flow scale 0.5 | RIFE 4.6 |
 | ----------- | --------------- | ----- | ------ | ---------------------- | ----- | -------------------- | -------- |
-| x2, t = 1/2 | 24.49           | 26.67 | 29.91  | 28.82                  | 30.14 | 29.22                | 30.64    |
-| x3, t = 1/3 | 24.49           | 25.78 | 28.39  | 27.50                  | 28.85 | 28.15                | 28.94    |
-| x3, t = 2/3 | 22.70           | 25.95 | 28.70  | 27.80                  | 29.10 | 28.33                | 29.16    |
-| x4, t = 1/4 | 24.49           | 25.45 | 27.65  | 26.88                  | 28.02 | 27.59                | 27.82    |
-| x4, t = 1/2 | 22.70           | 24.84 | 27.12  | 26.35                  | 27.38 | 26.82                | 27.61    |
-| x4, t = 3/4 | 21.82           | 25.88 | 27.94  | 27.20                  | 28.40 | 27.89                | 28.34    |
+| x2, t = 1/2 | 24.49           | 26.67 | 29.99  | 28.86                  | 30.14 | 29.22                | 30.64    |
+| x3, t = 1/3 | 24.49           | 25.78 | 28.49  | 27.53                  | 28.85 | 28.15                | 28.94    |
+| x3, t = 2/3 | 22.70           | 25.95 | 28.86  | 27.88                  | 29.10 | 28.33                | 29.16    |
+| x4, t = 1/4 | 24.49           | 25.45 | 27.71  | 26.89                  | 28.02 | 27.59                | 27.82    |
+| x4, t = 1/2 | 22.70           | 24.84 | 27.19  | 26.47                  | 27.38 | 26.82                | 27.61    |
+| x4, t = 3/4 | 21.82           | 25.88 | 28.09  | 27.38                  | 28.40 | 27.89                | 28.34    |
 
 The blend is `(1 - t)` of the previous frame plus `t` of the next. RIFE 4.6
 does about 190 times the multiply-adds of a generated frame (87.6 G against
 0.47 G at 1080p) and takes ~16 ms per frame in ncnn's Vulkan path. The
-engine's `tiny`, without the static copy, scores within 0.01 dB of the PyTorch
-model in every case, so the PyTorch numbers of training (`models/result.json`)
-hold at 1080p for that version.
+engine's `tiny`, without the static copy, scores within 0.04 dB of the PyTorch
+model in every case on v3's 150 windows, so the PyTorch numbers of training
+(`models/result.json`) hold at 1080p for that version.
 
-**LSFG is still ahead on quality**, by 0.23 dB at x2 and 0.26 to 0.46 dB at
-x3 and x4, at full flow scale; `tiny` is within 0.2 dB of RIFE 4.6 at x4's
-t = 1/4 and 0.7 dB at x2. On these windows it beats LSFG at flow scale 0.5 in
-every case (by 0.05 to 0.7 dB), for 10% more GPU time at x2 (with the static
-copy; LSFG at flow scale 0.5 takes 13% and 17% less than `tiny` at full scale
-at x3 and x4). Against LSFG at full flow scale `tiny` takes 9 to 24% less GPU
+**LSFG is still ahead on quality**, by 0.15 dB at x2 and 0.19 to 0.36 dB at
+x3 and x4, at full flow scale; `tiny` is within 0.11 dB of RIFE 4.6 at x4's
+t = 1/4 and 0.65 dB at x2. On these windows it beats LSFG at flow scale 0.5 in
+every case (by 0.12 to 0.77 dB), for 12% more GPU time at x2 (with the static
+copy; LSFG at flow scale 0.5 takes 8% and 10% less than `tiny` at full scale
+at x3 and x4). Against LSFG at full flow scale `tiny` takes 16 to 19% less GPU
 time (with the copy). What it offers over LSFG at full flow scale is that it is
 faster, needs no `Lossless.dll` and that its training is open.
-The scores are of one game, the one `tiny` was trained on and LSFG was not.
+The scores are of one game, Helldivers 2, which `tiny` was trained on and LSFG was not.
 
 At flow scale 0.5 the engine runs the same network on both frames reduced
 twice by a box filter and upsamples its motion ×8 to warp the full frames
 (`TinyIFNet.forward`'s `scale`; only 1, 0.5 and 0.25 keep the exact pyramid
 it was trained on, so the engine takes the nearest). On these windows that
-costs 1.09 dB at x2 and 0.74 to 0.90 dB at x3 and x4, 0.4 to 0.7 dB below
-LSFG at flow scale 0.5, for about 25% less GPU time than `tiny` at full scale (with the static copy
-below: 0.35 to 0.58 dB, 23% less). It
+costs 1.13 dB at x2 and 0.71 to 0.98 dB at x3 and x4, 0.35 to 0.7 dB below
+LSFG at flow scale 0.5, for 22 to 25% less GPU time than `tiny` at full scale (with the static copy
+below, on the 150 windows of [`README.md`](../README.md): 0.45 to 0.55 dB, 22 to 25% less). It
 was trained at 1080p only: at 1440p or 4K, where motion spans more pixels,
 the reduced frame is closer to what it was trained on, but no recording at
 those sizes has been scored yet.
@@ -109,9 +109,10 @@ warped pixel at 8/255 (`STATIC_COPY` in `tiny.rs`; `static_copy=True` in
 `TinyIFNet.forward`, off in training and on in `fixture.py`). It needs no
 retraining. On 150 held-out windows at x2, over the pixels that stay static
 through the five frames (33.5% of the scored ones, still scenery included),
-it raises `tiny` from 42.38 to 49.85 dB (LSFG 47.84) and, at flow scale
-0.5, from 37.31 to 47.66 dB (LSFG at 0.5: 44.62); the whole frame gains 0.25
-and 0.74 dB, and it costs 28 to 36 µs per generated frame. It does not help
+it raises `tiny` from 43.33 to 49.99 dB (LSFG 47.84) and, at flow scale
+0.5, from 39.56 to 48.28 dB (LSFG at 0.5: 44.62); the whole frame gains 0.15
+and 0.45 dB. Turning it off saves 0 to 5 µs per real frame, because the
+static map (`tiny_still`) is computed once per real frame either way. It does not help
 semi-transparent or animated HUD elements, whose pixels change between
 frames. The thresholds were not checked on the `VKFRAMEGEN_HDR=1` path, where
 frames are floating point. `compare.py`, `probes.py` and `train.py` still
@@ -140,8 +141,10 @@ the timestep brings the other multipliers.
 
 Known limits:
 
-- One game, one recording. The test windows are later moments of that same
-  recording, so the scores say nothing about other games yet.
+- Two games, one recording each (Helldivers 2 and Subnautica 2). The table
+  above is of later moments of the Helldivers 2 recording; the 150 windows of
+  [`README.md`](../README.md) add another Helldivers 2 session and a game it
+  never saw (Species: Unknown).
 - Still improving when training stopped: a longer run would likely score
   higher.
 - Trained at sizes that are multiples of 64. At other sizes the engine rounds
@@ -173,7 +176,7 @@ needs `ffmpeg` and `ffprobe` on the `PATH`.
 The dataset, teacher, training, fixture, `compare.py` and `probes.py` scripts
 take their working directory from `--root DIR` or `VKFG_TRAIN_ROOT`. Data,
 teacher and runs live there, not in the repository: the shipped model's data
-takes about 22 GB.
+takes about 23 GB.
 
 ## Teacher
 
@@ -205,18 +208,22 @@ cases for 60, 40 and 30 fps games. What matters:
   between two others equals a neighbour. `dataset.py` skips windows with a
   repeated frame,
   but a steady 120 fps keeps more of them.
-- Varied games: a few minutes each of games that look different (contrast,
-  sharpness, colour, HUD) add more than further sessions of a game already
-  recorded. v3's five extra Helldivers 2 sessions did not help it (from
-  scratch it scored lower; see "Experiments").
+- Varied games: v3 showed that more sessions of one game do not help (its
+  five extra Helldivers 2 sessions scored lower from scratch and tied as a
+  fine-tune; see "Experiments"). The value of other games is still being
+  measured: the 6-hour mix (`r0long`, v4) gained 0.46 to 0.80 dB on Subnautica
+  2 and kept Helldivers 2, but at the same 3-hour budget the mix lost 0.17 dB
+  on Species: Unknown at x2 (`r0` against the shipped model).
 - Near-lossless encoding: the model learns the encoder's artefacts too.
-- No performance overlay, which the layer never sees in a game. The shipped
-  model's recording has one in its top 48 rows, so the scores leave those rows
-  out (`common.ROWS`) and the training crops start below them.
+- No performance overlay, which the layer never sees in a game. The Helldivers 2
+  recording has one in its top 48 rows, so the scores leave those rows out
+  (`common.ROWS`) and the training crops start below them.
 
-The shipped model's recording is `Video_2026-10-21_13-32-59.mp4`: a Steam
-recording under Gamescope, 13 min 16 s, H.264 at 80 Mbit/s. It is not in the
-repository.
+The Helldivers 2 recording of the shipped model is `Video_2026-10-21_13-32-59.mp4`:
+a Steam recording under Gamescope, 13 min 16 s, H.264 at 80 Mbit/s. Its
+Subnautica 2 recording is `Video_2026-12-20_19-28-50.mp4`: 1080p at 120 fps,
+20 min 12 s; the v4 dataset trains on its first 14.7 minutes and tests on the
+last five. Neither is in the repository.
 
 ## Pipeline
 
@@ -282,7 +289,7 @@ cargo xtask eval --out eval.json   # quality and speed of the models, through th
 REC=~/Recordings                  # the recordings' directory
 # each experiment has its own root, $VKFG_TRAIN_ROOT/v2, /v3 or /v4: the data goes
 # under it, and every later script of that experiment takes the same --root
-# v2, the shipped model's: one recording, two time ranges (345 / 57 windows)
+# v2, the previously shipped model's: one recording, two time ranges (345 / 57 windows)
 python dataset.py --root "$VKFG_TRAIN_ROOT/v2" --train $REC/Video_2026-10-21_13-32-59.mp4:30-590 --test $REC/Video_2026-10-21_13-32-59.mp4:600-700
 python teacher.py --root "$VKFG_TRAIN_ROOT/v2"
 # v3: six Helldivers 2 sessions to train, held out: the 23 Nov session and a
@@ -293,7 +300,7 @@ python dataset.py --root "$VKFG_TRAIN_ROOT/v3" --train-windows 1500 --test-windo
     --train $REC/Video_2026-11-05_15-11-27.mp4 --train $REC/Video_2026-11-05_15-49-50.mp4 \
     --test $REC/Video_2026-11-23_15-18-04_cut.mp4 --test $REC/Video_2026-11-09_16-11-28.mp4:600-3200
 python teacher.py --root "$VKFG_TRAIN_ROOT/v3"
-# v4: v2's Helldivers 2 range and Subnautica 2 (177 / 163 train windows), held
+# v4, the shipped model's: v2's Helldivers 2 range and Subnautica 2 (177 / 163 train windows), held
 # out: the last five minutes of the Subnautica 2 recording (110 windows)
 python dataset.py --root "$VKFG_TRAIN_ROOT/v4" --train-windows 340 --test-windows 150 \
     --train $REC/Video_2026-10-21_13-32-59.mp4:30-590 --train $REC/Video_2026-12-20_19-28-50.mp4:0-880 \
@@ -368,21 +375,14 @@ Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
   each output group ran in its own thread, fetching the same inputs again.
   Unrolling those loops, and computing every output group in one thread at
   levels 2 to 4, made it faster than the previous shape (see the model card).
-- **Shipped:** `models/tiny.pt` is the 3-hour `--feat 8 --corr 1 --mask-w 0`
-  run (201,488 steps, 29.91 dB at x2 on v2's test set). The weights it
-  replaced (4 feature channels, no correlation, 28.76 dB there) are in the
-  git history; "shipped" in the rows above means them.
-- **Reproduce it:** with the v2 dataset and teacher built (see
-  [Datasets of the experiments](#datasets-of-the-experiments)):
-
-  ```sh
-  python train.py c18 --root "$VKFG_TRAIN_ROOT/v2" --feat 8 --corr 1 --mask-w 0 --seconds 10800
-  ```
-
-  A run on another GPU or with another step count will not match it exactly.
+- **The 3-hour `--feat 8 --corr 1 --mask-w 0` run on v2** (201,488 steps,
+  29.91 dB at x2 on v2's test set) shipped next, and is "shipped" in the
+  Subnautica 2 entry below; the weights it replaced (4 feature channels, no
+  correlation, 28.76 dB there) are "shipped" in the rows above. Both are in
+  the git history.
 - **Subnautica 2: retraining on a mix gains there and loses on Helldivers 2,
-  so nothing shipped.** The shipped `tiny` gains least over the blend on
-  Subnautica 2's soft, low-contrast underwater footage.
+  so the 3-hour run did not ship.** The shipped `tiny` gains least over the
+  blend on Subnautica 2's soft, low-contrast underwater footage.
   Measured on 40 test windows per test set, between frames 0 and 2: Subnautica 2 has half the edge strength of v3's test
   set (mean luma gradient 2.41 against 4.55) and changes less between frames
   (mean |difference| 4.86 against 5.94). It is not faster. Weak features,
@@ -401,10 +401,47 @@ Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
 
   Both gain 0.1 to 0.5 dB on Subnautica 2 in every case and lose 0.15 to 0.36
   dB on the 23 Nov Helldivers 2 session in every case, past the 0.1 dB a new
-  model may lose on v3 to ship. The network trades one look for the other
-  rather than learning both: at 62k parameters it may be short of capacity
-  rather than of data, which no wider run has tested yet. Next to try: a wider
-  network, or weighting the Subnautica windows less.
+  model may lose on v3 to ship. The shortfall was steps: `r0` saw Helldivers 2
+  in about half of its 225k steps, against all 201k of the shipped model's,
+  and doubling its time recovers Helldivers 2 (`r0long`, below). Whether
+  capacity also limits it is untested: no wider network has been trained.
+  Through the engine on the Subnautica 2 eval root (`sn2`, 110
+  windows, the v4 test set's `data/test.npy` again, x2, with the static
+  copy), shipped / `r0` / LSFG: whole frame
+  33.18 / 33.49 / 33.97 dB, static pixels (38% of the scored ones) 49.51 /
+  49.61 / 46.07, ring around them (26%) 33.69 / 33.86 / 35.06. The ring is
+  where `tiny` loses most to LSFG, and barely beats the blend (33.58).
+- **Six hours on v4 ships; augmentation does not help.** Two runs of
+  `--seconds 21600`, `--feat 8 --corr 1 --mask-w 0`, from scratch: `r0long`
+  (486,381 steps, about 250k of them on Helldivers 2) and `aug`, the same
+  with `--aug 0.5` (465,000 steps). `compare.py`, x2 / x4 t = 1/2, the
+  previously shipped model / `r0` / `r0long` / `aug`:
+
+  | test set                      | x2                                | x4 1/2                            |
+  | ----------------------------- | --------------------------------- | --------------------------------- |
+  | Subnautica 2 (v4, 110)        | 32.86 / 33.32 / **33.66** / 33.47 | 30.08 / 30.35 / **30.60** / 30.57 |
+  | Helldivers 2, 23 Nov (v3, 74) | 32.13 / 31.97 / **32.35** / 32.07 | 29.33 / 29.10 / **29.46** / 29.21 |
+  | Species: Unknown (v3, 76)     | 33.47 / 33.30 / **33.51** / 33.48 | 30.55 / 30.42 / **30.77** / 30.53 |
+
+  `r0long` beats the previously shipped model in every case of both test
+  sets (by 0.46 to 0.80 dB on Subnautica 2, 0.04 to 0.22 dB on the 23 Nov
+  session, 0.04 to 0.26 dB on Species: Unknown), so it shipped. Its curve
+  still rose at the end (33.56 dB at step 400k, 33.66 at 486k). `aug` trails
+  it everywhere and loses up to 0.19 dB to the previously shipped model on the
+  23 Nov session (x4 t = 1/4): at the same budget, making sharp footage look
+  soft costs more than it teaches. Through the engine at x2, with the copy,
+  `r0long` against the previously shipped model: on `sn2` 33.70 dB whole frame
+  (+0.52 over the 33.18 above), 50.44 static, 34.38 ring (LSFG 35.06); on v3's
+  150 windows 33.05 (+0.01), 49.99 static (+0.14), 35.04 ring (-0.02).
+- **Shipped:** `models/tiny.pt` is `r0long`. **Reproduce it:** with the v4
+  dataset and teacher built (see
+  [Datasets of the experiments](#datasets-of-the-experiments)):
+
+  ```sh
+  python train.py r0long --root "$VKFG_TRAIN_ROOT/v4" --feat 8 --corr 1 --mask-w 0 --seconds 21600
+  ```
+
+  A run on another GPU or with another step count will not match it exactly.
 - **Not tried:** `--corr 2`, and a sixth pyramid level for fast motion (it
   needs padding to 128, `common.pad64` pads to 64).
 
@@ -412,17 +449,17 @@ Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
 
 1. Clone the repository and create the venv (Setup), at any path.
 2. Copy the recordings (`rsync`): nothing can be rebuilt without them.
-3. To skip the slow steps, also copy `$VKFG_TRAIN_ROOT/v2/data` (22 GB) and
+3. To skip the slow steps, also copy `$VKFG_TRAIN_ROOT/v4/data` (23 GB, the
+   shipped model's) and
    `$VKFG_TRAIN_ROOT/rife46/` and link it into `v2`, `v3` and `v4` as in "Teacher",
    or download RIFE with the commands of "Teacher" (which also links it). Otherwise run `dataset.py` (see
    the command lines above) and `teacher.py`, which takes hours. A copied cache without `data/train_teacher.done` needs
-   that file to contain the number of train windows (345 for v2).
+   that file to contain the number of train windows (340 for v4, 345 for v2).
 4. `Lossless.dll` comes from the Steam install of that machine: it is only
    needed for the `lsfg` model and `cargo xtask eval`.
 5. From `train/`, with `TMPDIR` pointing at a disk with room, `train.py --root
-   "$VKFG_TRAIN_ROOT/v2" NAME --feat 8 --corr 1 --mask-w 0` repeats the best
-   experiment (the 3600 s default; it ran 60 minutes), and `compare.py --root
-   "$VKFG_TRAIN_ROOT/v2" "$VKFG_TRAIN_ROOT/v2/runs/NAME/model.pt" models/tiny.pt`
-   ranks it against `models/tiny.pt`. A longer run,
-   `--seconds 10800`, is expected to score higher: the curves were still
-   rising when it stopped.
+   "$VKFG_TRAIN_ROOT/v4" NAME --feat 8 --corr 1 --mask-w 0 --seconds 21600`
+   repeats the shipped run, and `compare.py --root
+   "$VKFG_TRAIN_ROOT/v4" "$VKFG_TRAIN_ROOT/v4/runs/NAME/model.pt" models/tiny.pt`
+   ranks it against `models/tiny.pt` (also score it on `v3`). A longer run
+   is expected to score higher: the curve was still rising when it stopped.
