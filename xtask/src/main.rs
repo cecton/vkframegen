@@ -17,6 +17,8 @@ tasks:
   extract [--dll PATH] [--check]
                      regenerate tests/fixtures/shaders from Lossless.dll (found under the
                      Steam libraries unless --dll names it); --check fails if they differ
+  check-blobs        fail if git tracks a file derived from Lossless.dll (blobs, transpiled
+                     or compiled shaders)
   eval [--root DIR] [--windows N] [--models lsfg,tiny] [--multipliers 2,3,4]
        [--flow-scales 1.0,0.5] [--frames N] [--out FILE] [--baseline FILE]
                      score the models on the held-out windows of train/dataset.py and time
@@ -41,6 +43,7 @@ fn main() -> ExitCode {
             transpile::transpile(&root, &root.join(FIXTURES), &root.join("shaders/fgi/src"))
         }
         Some("extract") => extract_args(&args[1..]),
+        Some("check-blobs") => check_blobs(&root()),
         Some("eval") => eval(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
@@ -54,6 +57,51 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Fail when git tracks a file derived from the DLL. The generated files are
+/// gitignored, but `git add -f` or a moved ignore rule would let one into
+/// history, where only a rewrite removes it.
+fn check_blobs(root: &Path) -> Result<(), String> {
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let list = String::from_utf8_lossy(&out.stdout);
+    let found: Vec<&str> = list.split('\0').filter(|path| is_derived(path)).collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "tracked files derived from Lossless.dll (they must stay gitignored):\n  {}",
+        found.join("\n  ")
+    ))
+}
+
+/// Whether `path` is one of the blobs, the modules compiled from the
+/// transpiled sources, or the transpiled sources themselves.
+fn is_derived(path: &str) -> bool {
+    if path.ends_with(".spv")
+        || path.starts_with("src/shaders/")
+        || path.starts_with("tests/fixtures/")
+    {
+        return true;
+    }
+    let Some(name) = path
+        .strip_prefix("shaders/fgi/src/")
+        .and_then(|n| n.strip_suffix(".rs"))
+    else {
+        return false;
+    };
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    matches!(name, "generate" | "mipmaps") || matches!(stem, "alpha" | "beta" | "gamma" | "delta")
 }
 
 /// Parse the arguments of `extract` and run it.

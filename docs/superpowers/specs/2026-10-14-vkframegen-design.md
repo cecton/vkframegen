@@ -302,6 +302,8 @@ There is no CI; checks run locally (details in AGENTS.md):
   against its reference blob), `tiny_parity` (the `tiny` chain against
   PyTorch, x4 over two real frames, at flow scale 1 and 0.5), `engine_throughput` (frame-time ceiling).
 - `cargo bench`: engine, present path (paced and unpaced) and hook helpers.
+- `cargo xtask check-blobs`: fails if git tracks a file derived from
+  `Lossless.dll` (the blobs, the shader modules, the transpiled sources).
 - `cargo xtask eval` (`examples/eval.rs`): the quality (PSNR to the recorded
   frames of the held-out windows, over the whole frame, over the pixels
   that stay static through the window and over the ring of moving pixels
