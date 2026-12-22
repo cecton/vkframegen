@@ -18,17 +18,7 @@ if [[ ! -f "$lib" ]]; then
 fi
 
 mkdir -p "$dest"
-cp "$lib" "$dest/"
-# the manifest names the library by absolute path, since it is not system-installed.
-# Substituted in bash rather than sed. The path is escaped for a JSON string
-# (backslash, then quote); control characters such as a tab or newline are not
-# escaped, so a home directory holding one would still yield invalid JSON. The
-# replacement is quoted (a bare & would expand to the placeholder under bash 5.2).
-bs='\'
-dq='"'
-json_dest=${dest//"$bs"/"$bs$bs"}
-json_dest=${json_dest//"$dq"/"$bs$dq"}
-manifest="$(<"$root/VkLayer_vkframegen.json")"
-printf '%s\n' "${manifest//@LIBRARY_PATH@/"$json_dest/libvkframegen.so"}" \
-  > "$dest/VkLayer_vkframegen.json"
+# library_path in the manifest is "./libvkframegen.so": the loader resolves it
+# against the manifest's own directory, so the two files must stay together.
+cp "$lib" "$root/VkLayer_vkframegen.json" "$dest/"
 echo "installed to $dest (request with VK_INSTANCE_LAYERS=VK_LAYER_vkframegen)"

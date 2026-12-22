@@ -74,8 +74,8 @@ set, the library is written there instead, and `install.sh` looks for it there.
 
 You can run it from any directory. It copies the library and the manifest into
 `$XDG_DATA_HOME/vulkan/explicit_layer.d/` (`~/.local/share/vulkan/explicit_layer.d/`
-when `XDG_DATA_HOME` is unset) and writes the manifest's
-`library_path` as the absolute path of the copy, so the loader finds it no
+when `XDG_DATA_HOME` is unset). The manifest's `library_path` is relative
+(`./libvkframegen.so`), so the loader finds the library next to the manifest no
 matter where the repository is.
 
 The install is a copy, not a link. Run `install.sh` again after every rebuild.
@@ -145,8 +145,8 @@ are not spaced evenly; this gets worse as the multiplier grows.
   `grep "config:"` replaced by `grep "config:\|vkframegen"`. A `was not found`
   message means the loader does not see the manifest: check that `install.sh`
   ran for the same `$XDG_DATA_HOME` (or `~/.local/share`). A `cannot open shared
-  object file` message means the manifest's `library_path` names a missing file:
-  run `install.sh` again.
+  object file` message means the library is not next to the manifest, which
+  names it relative to its own directory: run `install.sh` again.
 - **After updating the repository.** Run `git pull`. If it changed `xtask/` or
   `shaders/fgi/`, repeat the commands of step 2 (`cargo xtask shaders` alone
   after a change under `shaders/fgi/`; `cargo build` does not regenerate them),

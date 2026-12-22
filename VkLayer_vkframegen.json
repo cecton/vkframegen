@@ -4,7 +4,7 @@
     "name": "VK_LAYER_vkframegen",
     "type": "GLOBAL",
     "api_version": "1.4.313",
-    "library_path": "@LIBRARY_PATH@",
+    "library_path": "./libvkframegen.so",
     "implementation_version": "1",
     "description": "VkFrameGen frame generation layer",
     "functions": {

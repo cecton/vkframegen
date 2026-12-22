@@ -8,4 +8,4 @@ refs: src/lib.rs, src/layer.rs, layer_vkGetInstanceProcAddr, layer_vkGetDevicePr
 
 Both lookups return the layer's hook for a name it intercepts (tables in `hooks::instance_fn`, `device_fn`, `destroy_fn`) and otherwise the next layer's pointer (`hooks::next_gipa_for` / `next_gpa_for`). Each runs inside `catch_unwind`: a panic is logged once (`log_panic_once`) and the lookup returns null instead of unwinding into the loader.
 
-The manifest is a template: its `library_path` is `@LIBRARY_PATH@`, replaced by `install.sh` with the installed library's absolute path.
+The manifest's `library_path` is `./libvkframegen.so`, relative to the manifest's directory, so `install.sh` copies both files side by side unchanged.
