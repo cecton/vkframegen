@@ -2,7 +2,9 @@
 //! named after the shader (`alpha0` … `mipmaps`). The shader modules are
 //! generated (and gitignored): `cargo xtask transpile` writes them from the
 //! reference SPIR-V blobs that `cargo xtask extract` takes out of the DLL;
-//! `ops` holds the hand-written primitives they share.
+//! `ops` holds the hand-written primitives they share. They are compiled
+//! only with the `lsfg` feature (`cargo xtask shaders --lsfg`), so the crate
+//! builds without the DLL.
 //!
 //! `tiny` is the exception: the project's own frame-generation network,
 //! hand-written, one entry point per pass (`tiny_e2_down` … `tiny_blend`), with
@@ -17,29 +19,55 @@ pub mod tiny;
 #[rustfmt::skip]
 pub mod tiny_weights;
 
+#[cfg(feature = "lsfg")]
 pub mod alpha0;
+#[cfg(feature = "lsfg")]
 pub mod alpha1;
+#[cfg(feature = "lsfg")]
 pub mod alpha2;
+#[cfg(feature = "lsfg")]
 pub mod alpha3;
+#[cfg(feature = "lsfg")]
 pub mod beta0;
+#[cfg(feature = "lsfg")]
 pub mod beta1;
+#[cfg(feature = "lsfg")]
 pub mod beta2;
+#[cfg(feature = "lsfg")]
 pub mod beta3;
+#[cfg(feature = "lsfg")]
 pub mod beta4;
+#[cfg(feature = "lsfg")]
 pub mod delta0;
+#[cfg(feature = "lsfg")]
 pub mod delta1;
+#[cfg(feature = "lsfg")]
 pub mod delta2;
+#[cfg(feature = "lsfg")]
 pub mod delta3;
+#[cfg(feature = "lsfg")]
 pub mod delta4;
+#[cfg(feature = "lsfg")]
 pub mod delta5;
+#[cfg(feature = "lsfg")]
 pub mod delta6;
+#[cfg(feature = "lsfg")]
 pub mod delta7;
+#[cfg(feature = "lsfg")]
 pub mod delta8;
+#[cfg(feature = "lsfg")]
 pub mod delta9;
+#[cfg(feature = "lsfg")]
 pub mod gamma0;
+#[cfg(feature = "lsfg")]
 pub mod gamma1;
+#[cfg(feature = "lsfg")]
 pub mod gamma2;
+#[cfg(feature = "lsfg")]
 pub mod gamma3;
+#[cfg(feature = "lsfg")]
 pub mod gamma4;
+#[cfg(feature = "lsfg")]
 pub mod generate;
+#[cfg(feature = "lsfg")]
 pub mod mipmaps;

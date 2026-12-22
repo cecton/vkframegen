@@ -7,6 +7,12 @@ license = "MIT OR Apache-2.0"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# the reference layer's shader chain, built from the user's `Lossless.dll`
+# (`cargo xtask extract`, `transpile`, `shaders --lsfg`); off so that a clone
+# without the DLL builds
+lsfg = []
+
 [dependencies]
 ash = "0.38"
 libc = "0.2"
@@ -19,6 +25,15 @@ serde_json = "1"
 [[bench]]
 name = "engine"
 harness = false
+required-features = ["lsfg"]
+
+[[test]]
+name = "shader_parity"
+required-features = ["lsfg"]
+
+[[test]]
+name = "engine_throughput"
+required-features = ["lsfg"]
 
 [[bench]]
 name = "layer"

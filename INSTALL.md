@@ -10,10 +10,10 @@ default, x3 or x4 on request) asks for the layer by name; other applications nev
 - The build tools and the pinned nightly Rust toolchain. `nix develop` in the
   repository provides all of them, including the Vulkan headers, `vulkaninfo`
   and a C++ compiler.
-- Lossless Scaling's `Lossless.dll` (from your own Steam install). The
-  repository contains no shader binaries: step 2 generates all of them from
-  this file, so the layer cannot be built without it. It is the only thing you
-  must provide.
+- Optionally, Lossless Scaling's `Lossless.dll` (from your own Steam install),
+  for the `lsfg` model. The repository contains no shader derived from it:
+  step 2 generates them from this file. Without it the layer builds with the
+  project's own `tiny` model only, which is the default either way.
 
 ## 1. Get the source
 
@@ -27,14 +27,23 @@ nix develop
 
 ## 2. Generate the shaders
 
-The repository holds no generated shaders; they are generated from your copy of
-`Lossless.dll`. Inside `nix develop`, from the repository root, run the three
-commands in this order:
+The repository holds no generated shaders. Inside `nix develop`, from the
+repository root, without the DLL run:
+
+```sh
+cargo xtask shaders
+```
+
+It compiles the `tiny` shaders into `src/shaders/*.spv`; the first run builds
+the rust-gpu backend and takes a couple of minutes.
+
+With the DLL, for the `lsfg` model, run instead the three commands in this
+order:
 
 ```sh
 cargo xtask extract --dll "/path/to/Lossless Scaling/Lossless.dll"
 cargo xtask transpile
-cargo xtask shaders
+cargo xtask shaders --lsfg
 ```
 
 With a default Steam install on Linux the DLL is
@@ -44,8 +53,8 @@ nothing.
 
 - `extract` writes the 26 reference shaders to `tests/fixtures/shaders/`.
 - `transpile` turns them into Rust sources in `shaders/fgi/src/`.
-- `shaders` compiles those into `src/shaders/*.spv`; the first run builds the
-  rust-gpu backend and takes a couple of minutes.
+- `shaders --lsfg` compiles those, with the `tiny` shaders, into
+  `src/shaders/*.spv`.
 
 All of this output is gitignored. Run `cargo xtask extract --dll "..." --check`
 at any time to compare the extracted shaders with the DLL. The repository was
@@ -61,8 +70,15 @@ From the repository root, inside `nix develop`:
 cargo build --release
 ```
 
+or, with the LSFG shaders of step 2:
+
+```sh
+cargo build --release --features lsfg
+```
+
 Until step 2 has run, this fails at compile time with a `couldn't read` error for
-a missing `src/shaders/<name>.spv`.
+a missing `src/shaders/<name>.spv`; so does `--features lsfg` when step 2 ran
+without the DLL.
 It produces `target/release/libvkframegen.so`. If `CARGO_TARGET_DIR` is
 set, the library is written there instead, and `install.sh` looks for it there.
 
@@ -90,7 +106,7 @@ VK_INSTANCE_LAYERS=VK_LAYER_vkframegen VKFRAMEGEN_LOG_LEVEL=info \
 ```
 
 The expected line ends with
-`config: active (flow_scale=1.0, hdr=false, model=Lsfg, multiplier=2)`. With
+`config: active (flow_scale=1.0, hdr=false, model=Tiny, multiplier=2)`. With
 `VKFRAMEGEN_DISABLE=1` added to the command, it ends with `config: inert`.
 Without `VK_INSTANCE_LAYERS`, the layer is not loaded and prints nothing.
 
@@ -110,9 +126,10 @@ Environment variables control the layer. The full list is in the env var table
 in `AGENTS.md`. The most useful ones:
 
 - `VKFRAMEGEN_DISABLE=1` keeps the layer loaded but passes every call through.
-- `VKFRAMEGEN_MODEL=tiny` selects the project's own network instead of the
-  default LSFG shaders (see `README.md`). The `config:` line then shows
-  `model=Tiny`.
+- `VKFRAMEGEN_MODEL=lsfg` selects the LSFG shaders instead of the default
+  `tiny` network (see `README.md`). The `config:` line then shows
+  `model=Lsfg`. In a build without the `lsfg` feature it disables the layer,
+  and the log says why.
 - `VKFRAMEGEN_MULTIPLIER=3` (or `4`) shows two (or three) generated frames per
   real one instead of one. `1` generates none, but still keeps vsync on and
   limits the game to the refresh rate without queueing frames. See below.
@@ -149,7 +166,8 @@ are not spaced evenly; this gets worse as the multiplier grows.
   names it relative to its own directory: run `install.sh` again.
 - **After updating the repository.** Run `git pull`. If it changed `xtask/` or
   `shaders/fgi/`, repeat the commands of step 2 (`cargo xtask shaders` alone
-  after a change under `shaders/fgi/`; `cargo build` does not regenerate them),
+  after a change under `shaders/fgi/`, or `cargo xtask shaders --lsfg` if you
+  built with `lsfg`; `cargo build` does not regenerate them),
   then run `cargo build --release` and `install.sh`.
 
 ## Uninstall

@@ -7,18 +7,10 @@ use crate::fgi::core::image::Image;
 use crate::fgi::core::pipeline::Pipeline;
 use crate::fgi::core::sampler::Sampler;
 use crate::fgi::error::Result;
-use crate::fgi::pass::EngineCtx;
+use crate::fgi::pass::{EngineCtx, input_for_frame};
 use crate::fgi::utils::BarrierBuilder;
 
 /// Descriptor-type table, mirroring the C++ `getShader("mipmaps")` call.
-pub(crate) fn input_for_frame<'a>(frame_count: u64, even: &'a Image, odd: &'a Image) -> &'a Image {
-    if frame_count.is_multiple_of(2) {
-        even
-    } else {
-        odd
-    }
-}
-
 pub(crate) fn mipmaps_shader_table() -> &'static [(usize, vk::DescriptorType)] {
     &[
         (1, vk::DescriptorType::UNIFORM_BUFFER),

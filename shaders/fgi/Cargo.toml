@@ -11,6 +11,10 @@ publish = false
 [lib]
 crate-type = ["dylib", "lib"]
 
+[features]
+# the modules transpiled from `Lossless.dll` (`cargo xtask shaders --lsfg`)
+lsfg = []
+
 [dependencies]
 spirv-std = "0.11.0"
 

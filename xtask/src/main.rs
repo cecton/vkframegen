@@ -12,17 +12,19 @@ mod transpile;
 const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
-  shaders            build the rust-gpu shader crate shaders/fgi into src/shaders/<entry>.spv
+  shaders [--lsfg]   build the rust-gpu shader crate shaders/fgi into src/shaders/<entry>.spv;
+                     --lsfg adds the modules transpiled from Lossless.dll
   transpile          regenerate shaders/fgi/src/<name>.rs from tests/fixtures/shaders
   extract [--dll PATH] [--check]
                      regenerate tests/fixtures/shaders from Lossless.dll (found under the
                      Steam libraries unless --dll names it); --check fails if they differ
   check-blobs        fail if git tracks a file derived from Lossless.dll (blobs, transpiled
                      or compiled shaders)
-  eval [--root DIR] [--windows N] [--models lsfg,tiny] [--multipliers 2,3,4]
+  eval [--lsfg] [--root DIR] [--windows N] [--models lsfg,tiny] [--multipliers 2,3,4]
        [--flow-scales 1.0,0.5] [--frames N] [--out FILE] [--baseline FILE]
                      score the models on the held-out windows of train/dataset.py and time
-                     them (`cargo xtask eval --help` has the details)";
+                     them (`cargo xtask eval --help` has the details); --lsfg builds it with
+                     the lsfg feature";
 
 /// Where the built modules are written and loaded from, relative to the
 /// workspace root.
@@ -35,7 +37,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("shaders") => match args.get(1).map(String::as_str) {
-            None => shaders(&root()),
+            None => shaders(&root(), false),
+            Some("--lsfg") if args.len() == 2 => shaders(&root(), true),
             Some(other) => Err(format!("unknown `shaders` argument {other:?}\n{USAGE}")),
         },
         Some("transpile") => {
@@ -127,9 +130,14 @@ fn extract_args(args: &[String]) -> Result<(), String> {
 
 /// Run `examples/eval.rs` (the engine on the held-out windows) with `args`.
 /// It is an example of the layer's crate because it drives the engine's own
-/// passes; this only builds it in release mode and passes the arguments on.
+/// passes; this only builds it in release mode, with the `lsfg` feature when
+/// `args` starts with `--lsfg`, and passes the other arguments on.
 fn eval(args: &[String]) -> Result<(), String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let (features, args): (&[&str], _) = match args.split_first() {
+        Some((first, rest)) if first == "--lsfg" => (&["--features", "lsfg"], rest),
+        _ => (&[], args),
+    };
     // no `current_dir`: the arguments are paths relative to the caller's
     // directory, and cargo finds the workspace from any directory inside it
     let status = std::process::Command::new(cargo)
@@ -140,8 +148,9 @@ fn eval(args: &[String]) -> Result<(), String> {
             "vkframegen",
             "--example",
             "eval",
-            "--",
         ])
+        .args(features)
+        .arg("--")
         .args(args)
         .status()
         .map_err(|e| format!("cargo run: {e}"))?;
@@ -159,10 +168,12 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Compile every entry point of `shaders/fgi` into its own module.
-fn build(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+/// Compile every entry point of `shaders/fgi` into its own module, the
+/// transpiled LSFG ones only when `lsfg` is set.
+fn build(root: &Path, lsfg: bool) -> Result<Vec<(String, PathBuf)>, String> {
     let result = SpirvBuilder::new(root.join("shaders/fgi"), "spirv-unknown-vulkan1.3")
         .multimodule(true)
+        .shader_crate_features(lsfg.then(|| "lsfg".to_owned()))
         .capability(Capability::ImageQuery)
         .capability(Capability::StorageImageWriteWithoutFormat)
         .build()
@@ -179,8 +190,8 @@ fn build(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 
 /// Compile every entry point of `shaders/fgi` into `src/shaders` (gitignored),
 /// which is what `shaders_blob` embeds.
-fn shaders(root: &Path) -> Result<(), String> {
-    let modules = build(root)?;
+fn shaders(root: &Path, lsfg: bool) -> Result<(), String> {
+    let modules = build(root, lsfg)?;
     let out = root.join(SHIPPED);
     fs::create_dir_all(&out).map_err(|e| format!("create {}: {e}", out.display()))?;
     for (entry, module) in modules {

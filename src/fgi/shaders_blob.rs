@@ -4,31 +4,43 @@
 /// `entry_points_match_spirv` below keeps the table honest against the bytes.
 pub fn entry(name: &str) -> Option<&'static std::ffi::CStr> {
     match name {
+        #[cfg(feature = "lsfg")]
         "mipmaps" => Some(c"mipmaps"),
+        #[cfg(feature = "lsfg")]
         "generate" => Some(c"generate"),
         _ if name.starts_with("tiny_") => tiny(name).map(|(entry, _)| entry),
+        #[cfg(feature = "lsfg")]
         _ => {
             let (kind, idx) = indexed(name)?;
             entry_table(kind).get(idx).copied()
         }
+        #[cfg(not(feature = "lsfg"))]
+        _ => None,
     }
 }
 
+#[cfg(feature = "lsfg")]
 const ALPHA_ENTRY: [&std::ffi::CStr; 4] = [c"alpha0", c"alpha1", c"alpha2", c"alpha3"];
+#[cfg(feature = "lsfg")]
 const BETA_ENTRY: [&std::ffi::CStr; 5] = [c"beta0", c"beta1", c"beta2", c"beta3", c"beta4"];
+#[cfg(feature = "lsfg")]
 const GAMMA_ENTRY: [&std::ffi::CStr; 5] = [c"gamma0", c"gamma1", c"gamma2", c"gamma3", c"gamma4"];
+#[cfg(feature = "lsfg")]
 const DELTA_ENTRY: [&std::ffi::CStr; 10] = [
     c"delta0", c"delta1", c"delta2", c"delta3", c"delta4", c"delta5", c"delta6", c"delta7",
     c"delta8", c"delta9",
 ];
 
+#[cfg(feature = "lsfg")]
 pub const MIPMAPS: &[u8] = include_bytes!("../shaders/mipmaps.spv");
+#[cfg(feature = "lsfg")]
 pub const ALPHA: [&[u8]; 4] = [
     include_bytes!("../shaders/alpha0.spv"),
     include_bytes!("../shaders/alpha1.spv"),
     include_bytes!("../shaders/alpha2.spv"),
     include_bytes!("../shaders/alpha3.spv"),
 ];
+#[cfg(feature = "lsfg")]
 pub const BETA: [&[u8]; 5] = [
     include_bytes!("../shaders/beta0.spv"),
     include_bytes!("../shaders/beta1.spv"),
@@ -36,6 +48,7 @@ pub const BETA: [&[u8]; 5] = [
     include_bytes!("../shaders/beta3.spv"),
     include_bytes!("../shaders/beta4.spv"),
 ];
+#[cfg(feature = "lsfg")]
 pub const GAMMA: [&[u8]; 5] = [
     include_bytes!("../shaders/gamma0.spv"),
     include_bytes!("../shaders/gamma1.spv"),
@@ -43,6 +56,7 @@ pub const GAMMA: [&[u8]; 5] = [
     include_bytes!("../shaders/gamma3.spv"),
     include_bytes!("../shaders/gamma4.spv"),
 ];
+#[cfg(feature = "lsfg")]
 pub const DELTA: [&[u8]; 10] = [
     include_bytes!("../shaders/delta0.spv"),
     include_bytes!("../shaders/delta1.spv"),
@@ -55,6 +69,7 @@ pub const DELTA: [&[u8]; 10] = [
     include_bytes!("../shaders/delta8.spv"),
     include_bytes!("../shaders/delta9.spv"),
 ];
+#[cfg(feature = "lsfg")]
 pub const GENERATE: &[u8] = include_bytes!("../shaders/generate.spv");
 
 /// The `tiny` network's modules (`fgi::pass::tiny`), by entry point name.
@@ -145,6 +160,7 @@ fn tiny(name: &str) -> Option<(&'static std::ffi::CStr, &'static [u8])> {
 }
 
 /// Split a `<family><index>` name into its family and index.
+#[cfg(feature = "lsfg")]
 fn indexed(name: &str) -> Option<(&str, usize)> {
     let last = name.char_indices().next_back()?;
     if !last.1.is_ascii_digit() {
@@ -154,6 +170,7 @@ fn indexed(name: &str) -> Option<(&str, usize)> {
     Some((kind, idx.parse::<usize>().ok()?))
 }
 
+#[cfg(feature = "lsfg")]
 fn entry_table(family: &str) -> &'static [&'static std::ffi::CStr] {
     if family.eq_ignore_ascii_case("alpha") {
         &ALPHA_ENTRY
@@ -170,9 +187,12 @@ fn entry_table(family: &str) -> &'static [&'static std::ffi::CStr] {
 
 pub fn blob(name: &str) -> Option<&'static [u8]> {
     match name {
+        #[cfg(feature = "lsfg")]
         "mipmaps" => Some(MIPMAPS),
+        #[cfg(feature = "lsfg")]
         "generate" => Some(GENERATE),
         _ if name.starts_with("tiny_") => tiny(name).map(|(_, blob)| blob),
+        #[cfg(feature = "lsfg")]
         _ => {
             let (kind, idx) = indexed(name)?;
             let data: &[&[u8]] = if kind.eq_ignore_ascii_case("alpha") {
@@ -188,10 +208,12 @@ pub fn blob(name: &str) -> Option<&'static [u8]> {
             };
             data.get(idx).copied()
         }
+        #[cfg(not(feature = "lsfg"))]
+        _ => None,
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "lsfg"))]
 mod tests {
     use super::*;
 
@@ -281,9 +303,13 @@ mod tests {
 /// Every shader name the engine can load, in the order the tables list them.
 #[cfg(test)]
 fn names() -> Vec<String> {
-    let mut names = vec!["mipmaps".to_owned(), "generate".to_owned()];
-    for (family, count) in [("alpha", 4), ("beta", 5), ("gamma", 5), ("delta", 10)] {
-        names.extend((0..count).map(|i| format!("{family}{i}")));
+    let mut names = Vec::new();
+    #[cfg(feature = "lsfg")]
+    {
+        names.extend(["mipmaps".to_owned(), "generate".to_owned()]);
+        for (family, count) in [("alpha", 4), ("beta", 5), ("gamma", 5), ("delta", 10)] {
+            names.extend((0..count).map(|i| format!("{family}{i}")));
+        }
     }
     names.extend(
         TINY.iter()
@@ -402,24 +428,28 @@ mod reflect {
 
     #[test]
     fn descriptor_tables_match_spirv() {
-        use crate::fgi::pass::{alpha, beta, delta, gamma, generate, mipmaps};
-        let mut errs = check("mipmaps", MIPMAPS, mipmaps::mipmaps_shader_table());
-        errs.extend(check(
-            "generate",
-            GENERATE,
-            generate::generate_shader_table(),
-        ));
-        for (i, b) in ALPHA.iter().enumerate() {
-            errs.extend(check(&format!("alpha{i}"), b, alpha::alpha_shader_table(i)));
-        }
-        for (i, b) in BETA.iter().enumerate() {
-            errs.extend(check(&format!("beta{i}"), b, beta::beta_shader_table(i)));
-        }
-        for (i, b) in GAMMA.iter().enumerate() {
-            errs.extend(check(&format!("gamma{i}"), b, gamma::gamma_shader_table(i)));
-        }
-        for (i, b) in DELTA.iter().enumerate() {
-            errs.extend(check(&format!("delta{i}"), b, delta::delta_shader_table(i)));
+        let mut errs = Vec::new();
+        #[cfg(feature = "lsfg")]
+        {
+            use crate::fgi::pass::{alpha, beta, delta, gamma, generate, mipmaps};
+            errs.extend(check("mipmaps", MIPMAPS, mipmaps::mipmaps_shader_table()));
+            errs.extend(check(
+                "generate",
+                GENERATE,
+                generate::generate_shader_table(),
+            ));
+            for (i, b) in ALPHA.iter().enumerate() {
+                errs.extend(check(&format!("alpha{i}"), b, alpha::alpha_shader_table(i)));
+            }
+            for (i, b) in BETA.iter().enumerate() {
+                errs.extend(check(&format!("beta{i}"), b, beta::beta_shader_table(i)));
+            }
+            for (i, b) in GAMMA.iter().enumerate() {
+                errs.extend(check(&format!("gamma{i}"), b, gamma::gamma_shader_table(i)));
+            }
+            for (i, b) in DELTA.iter().enumerate() {
+                errs.extend(check(&format!("delta{i}"), b, delta::delta_shader_table(i)));
+            }
         }
         for (entry, b) in TINY {
             let name = entry.to_string_lossy();

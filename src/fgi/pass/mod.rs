@@ -1,8 +1,14 @@
+#[cfg(feature = "lsfg")]
 pub mod alpha;
+#[cfg(feature = "lsfg")]
 pub mod beta;
+#[cfg(feature = "lsfg")]
 pub mod delta;
+#[cfg(feature = "lsfg")]
 pub mod gamma;
+#[cfg(feature = "lsfg")]
 pub mod generate;
+#[cfg(feature = "lsfg")]
 pub mod mipmaps;
 pub mod tiny;
 
@@ -12,7 +18,9 @@ use crate::fgi::core::commandpool::CommandPool;
 use crate::fgi::core::descriptorpool::DescriptorPool;
 use crate::fgi::core::image::Image;
 use crate::fgi::device::Device;
-use crate::fgi::error::{Result, VulkanError};
+#[cfg(feature = "lsfg")]
+use crate::fgi::error::Result;
+use crate::fgi::error::VulkanError;
 use crate::fgi::pool::resource::ResourcePool;
 use crate::fgi::pool::shader::ShaderPool;
 
@@ -35,8 +43,19 @@ pub struct EngineCtx<'a> {
     pub resources: &'a ResourcePool,
 }
 
+/// The input image a frame reads: the two alternate, even frames landing in
+/// `even` and odd ones in `odd`.
+pub(crate) fn input_for_frame<'a>(frame_count: u64, even: &'a Image, odd: &'a Image) -> &'a Image {
+    if frame_count.is_multiple_of(2) {
+        even
+    } else {
+        odd
+    }
+}
+
 /// Internal non-fd image with the C++ default-argument shape:
 /// `Core::Image(device, extent)` = R8G8B8A8_UNORM, STORAGE | SAMPLED, COLOR.
+#[cfg(feature = "lsfg")]
 pub(crate) fn internal_image(device: &Device, extent: vk::Extent2D) -> Result<Image> {
     Image::new(
         device,

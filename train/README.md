@@ -40,16 +40,16 @@ map (once per real frame) and that final warp, blend and copy.
 
 ## Model card
 
-|               |                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Parameters    | 62,356                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Cost at 1080p | 0.15 G multiply-adds per real frame (the encoder), 0.47 G per generated frame (convolutions only)                                                                                                                                                                                                                                                                                                                      |
-| Engine time   | GPU time per real frame on an idle RX 6900 XT, generated frames included (`cargo xtask eval`): x2 328 µs, x3 581 µs, x4 849 µs, with the static copy (325, 578, 845 µs with `STATIC_COPY` off; `tiny_still` runs either way); at flow scale 0.5 255, 436, 635 µs (255, 434, 630 µs without). LSFG in the same run: 406, 716, 1012 µs; at flow scale 0.5: 292, 533, 765 µs. The previous shape took 348, 664 and 992 µs |
-| VRAM at 1080p | 33.6 MiB for its own images, 10.7 MiB at flow scale 0.5 (LSFG: 36.7 MiB, 9.6 MiB at flow scale 0.5), plus the frame copies every model keeps: two input frames and one output frame per generated frame, about 16 MiB each (8 MiB with `VKFRAMEGEN_HDR=1`)                                                                                                                                                             |
-| Output        | the frame at any time between two real frames (every multiplier)                                                                                                                                                                                                                                                                                                                                                       |
-| Training data | 340 windows of five consecutive frames from two 1080p 120 fps recordings (the v4 dataset): 177 from Helldivers 2 (minutes 0.5 to 9.8) and 163 from Subnautica 2 (minutes 0 to 14.7)                                                                                                                                                                                                                                    |
-| Teacher       | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training                                                                                                                                                                                                                                                                                                                                              |
-| Training      | 6 hours on the RX 6900 XT, 486,381 steps, `--feat 8 --corr 1 --mask-w 0` (`models/result.json` has the log)                                                                                                                                                                                                                                                                                                            |
+|               |                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Parameters    | 62,356                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Cost at 1080p | 0.15 G multiply-adds per real frame (the encoder), 0.47 G per generated frame (convolutions only)                                                                                                                                                                                                                                                                                                                             |
+| Engine time   | GPU time per real frame on an idle RX 6900 XT, generated frames included (`cargo xtask eval --lsfg`): x2 328 µs, x3 581 µs, x4 849 µs, with the static copy (325, 578, 845 µs with `STATIC_COPY` off; `tiny_still` runs either way); at flow scale 0.5 255, 436, 635 µs (255, 434, 630 µs without). LSFG in the same run: 406, 716, 1012 µs; at flow scale 0.5: 292, 533, 765 µs. The previous shape took 348, 664 and 992 µs |
+| VRAM at 1080p | 33.6 MiB for its own images, 10.7 MiB at flow scale 0.5 (LSFG: 36.7 MiB, 9.6 MiB at flow scale 0.5), plus the frame copies every model keeps: two input frames and one output frame per generated frame, about 16 MiB each (8 MiB with `VKFRAMEGEN_HDR=1`)                                                                                                                                                                    |
+| Output        | the frame at any time between two real frames (every multiplier)                                                                                                                                                                                                                                                                                                                                                              |
+| Training data | 340 windows of five consecutive frames from two 1080p 120 fps recordings (the v4 dataset): 177 from Helldivers 2 (minutes 0.5 to 9.8) and 163 from Subnautica 2 (minutes 0 to 14.7)                                                                                                                                                                                                                                           |
+| Teacher       | RIFE 4.6 (Practical-RIFE, MIT): its motion fields and mask guide training                                                                                                                                                                                                                                                                                                                                                     |
+| Training      | 6 hours on the RX 6900 XT, 486,381 steps, `--feat 8 --corr 1 --mask-w 0` (`models/result.json` has the log)                                                                                                                                                                                                                                                                                                                   |
 
 Each window gives six training cases (`common.CASES`): the frames 2 apart with
 the one between (x2 at 60 fps), 3 apart with the two between (x3 at 40 fps),
@@ -59,7 +59,7 @@ and 4 apart with the three between (x4 at 30 fps). Training draws the x2 case
 Quality on 57 held-out windows of the Helldivers 2 recording (minutes 10 to 11.7),
 PSNR in dB to the real frame, rows 48 to 1072 (the recording's performance
 overlay strip is left out). `tiny` and the LSFG shaders are scored through the
-engine at 1080p by `cargo xtask eval`, RIFE 4.6 in PyTorch by `teacher.py`. The
+engine at 1080p by `cargo xtask eval --lsfg`, RIFE 4.6 in PyTorch by `teacher.py`. The
 `tiny` columns of this table were scored before the static copy (below) was
 added, so they are without it; the 150-window table in [`README.md`](../README.md)
 is with it:
@@ -243,9 +243,9 @@ cp "$VKFG_TRAIN_ROOT/runs/NAME/model.pt" models/tiny.pt
 cp "$VKFG_TRAIN_ROOT/runs/NAME/result.json" models/result.json
 python export.py models/tiny.pt   # shaders/fgi/src/tiny_weights.rs
 python fixture.py                 # tests/data/tiny/
-cd .. && cargo xtask shaders && cargo test --release --lib \
+cd .. && cargo xtask shaders --lsfg && cargo test --release --lib \
     && VKFRAMEGEN_REQUIRE_GPU=1 cargo test --release --test tiny_parity
-cargo xtask eval --out eval.json   # quality and speed of the models, through the engine
+cargo xtask eval --lsfg --out eval.json   # quality and speed of the models, through the engine
 ```
 
 - `dataset.py` takes any number of `--train` and `--test` recordings, each
@@ -456,7 +456,7 @@ Scores are the PSNR in dB at x2 (t = 1/2) unless said otherwise, rows 48 to
    the command lines above) and `teacher.py`, which takes hours. A copied cache without `data/train_teacher.done` needs
    that file to contain the number of train windows (340 for v4, 345 for v2).
 4. `Lossless.dll` comes from the Steam install of that machine: it is only
-   needed for the `lsfg` model and `cargo xtask eval`.
+   needed for the `lsfg` model and `cargo xtask eval --lsfg`.
 5. From `train/`, with `TMPDIR` pointing at a disk with room, `train.py --root
    "$VKFG_TRAIN_ROOT/v4" NAME --feat 8 --corr 1 --mask-w 0 --seconds 21600`
    repeats the shipped run, and `compare.py --root

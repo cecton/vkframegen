@@ -58,12 +58,23 @@ impl Config {
             }
         }
         let model = match model_raw {
-            None | Some("lsfg") => Model::Lsfg,
-            Some("tiny") => Model::Tiny,
+            None | Some("tiny") => Model::Tiny,
+            #[cfg(feature = "lsfg")]
+            Some("lsfg") => Model::Lsfg,
+            // asking for lsfg and silently getting tiny would hide that the
+            // build cannot give what was asked for
+            #[cfg(not(feature = "lsfg"))]
+            Some(raw @ "lsfg") => {
+                enabled = false;
+                crate::log_error!(
+                    "VKFRAMEGEN_MODEL={raw:?} rejected: this build has no lsfg (built without the `lsfg` feature)"
+                );
+                Model::Tiny
+            }
             Some(raw) => {
                 enabled = false;
                 crate::log_error!("VKFRAMEGEN_MODEL={raw:?} rejected: need lsfg or tiny");
-                Model::Lsfg
+                Model::Tiny
             }
         };
         let mut multiplier = 2;
@@ -108,7 +119,7 @@ mod tests {
         assert!(c.enabled);
         assert_eq!(c.flow_scale, 1.0);
         assert!(!c.hdr);
-        assert_eq!(c.model, Model::Lsfg);
+        assert_eq!(c.model, Model::Tiny);
         assert_eq!(c.multiplier, 2);
     }
 
@@ -138,10 +149,14 @@ mod tests {
 
     #[test]
     fn model_selection() {
-        assert_eq!(
-            Config::parse(None, None, None, Some("lsfg"), None).model,
-            Model::Lsfg
-        );
+        let c = Config::parse(None, None, None, Some("lsfg"), None);
+        #[cfg(feature = "lsfg")]
+        {
+            assert!(c.enabled);
+            assert_eq!(c.model, Model::Lsfg);
+        }
+        #[cfg(not(feature = "lsfg"))]
+        assert!(!c.enabled);
         let c = Config::parse(None, None, None, Some("tiny"), None);
         assert!(c.enabled);
         assert_eq!(c.model, Model::Tiny);

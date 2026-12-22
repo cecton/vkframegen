@@ -26,11 +26,17 @@ use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
 use crate::fgi::forward::need;
 use crate::fgi::instance::Instance;
+#[cfg(feature = "lsfg")]
 use crate::fgi::pass::alpha::Alpha;
+#[cfg(feature = "lsfg")]
 use crate::fgi::pass::beta::Beta;
+#[cfg(feature = "lsfg")]
 use crate::fgi::pass::delta::Delta;
+#[cfg(feature = "lsfg")]
 use crate::fgi::pass::gamma::Gamma;
+#[cfg(feature = "lsfg")]
 use crate::fgi::pass::generate::Generate;
+#[cfg(feature = "lsfg")]
 use crate::fgi::pass::mipmaps::Mipmaps;
 use crate::fgi::pass::tiny::Tiny;
 use crate::fgi::pass::{EngineCtx, unknown};
@@ -42,10 +48,12 @@ pub(crate) const NOT_INITIALIZED: &str = "framegen engine not initialized";
 /// Which network generates the frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Model {
-    /// The reference layer's shaders, translated from `Lossless.dll`.
-    #[default]
+    /// The reference layer's shaders, translated from `Lossless.dll`; only
+    /// in a build with the `lsfg` feature.
+    #[cfg(feature = "lsfg")]
     Lsfg,
     /// The project's own network (`fgi::pass::tiny`, trained in `train/`).
+    #[default]
     Tiny,
 }
 
@@ -74,6 +82,7 @@ struct RenderData {
 }
 
 /// The reference layer's shader chain, in the C++ member order.
+#[cfg(feature = "lsfg")]
 pub struct Lsfg {
     mipmaps: Mipmaps,
     alpha: [Alpha; 7],
@@ -86,6 +95,7 @@ pub struct Lsfg {
 /// The passes a context runs: once per real frame (`cmdBuffer1`), then once
 /// per generated frame (`cmdBuffers2`).
 pub enum Chain {
+    #[cfg(feature = "lsfg")]
     Lsfg(Box<Lsfg>),
     Tiny(Box<Tiny>),
 }
@@ -102,6 +112,7 @@ impl Chain {
         out_imgs: Vec<Image>,
     ) -> Result<Self> {
         Ok(match ctx.model {
+            #[cfg(feature = "lsfg")]
             Model::Lsfg => Chain::Lsfg(Box::new(Lsfg::with_outputs(
                 ctx, in_img_0, in_img_1, out_imgs,
             )?)),
@@ -114,6 +125,7 @@ impl Chain {
     /// The passes of one real frame (`cmdBuffer1`).
     pub fn dispatch_frame(&self, buf: &CommandBuffer, frame_idx: u64) -> Result<()> {
         match self {
+            #[cfg(feature = "lsfg")]
             Chain::Lsfg(lsfg) => {
                 lsfg.mipmaps.dispatch(buf, frame_idx)?;
                 for i in 0..7 {
@@ -128,6 +140,7 @@ impl Chain {
     /// The passes of generated frame `pass` (`cmdBuffers2`).
     pub fn dispatch_pass(&self, buf: &CommandBuffer, frame_idx: u64, pass: u64) -> Result<()> {
         match self {
+            #[cfg(feature = "lsfg")]
             Chain::Lsfg(lsfg) => {
                 for i in 0..7 {
                     lsfg.gamma[i].dispatch(buf, frame_idx, pass)?;
@@ -186,6 +199,7 @@ fn output_images(
         .collect()
 }
 
+#[cfg(feature = "lsfg")]
 impl Lsfg {
     /// The shader chains, in the exact C++ creation order.
     fn with_outputs(
@@ -550,6 +564,7 @@ fn build_state(
     let command_pool = CommandPool::new(&device)?;
     let descriptor_pool = DescriptorPool::new(&device)?;
     let flow_scale = match model {
+        #[cfg(feature = "lsfg")]
         Model::Lsfg => flow_scale,
         Model::Tiny => {
             let snapped = crate::fgi::pass::tiny::snap_flow_scale(flow_scale);

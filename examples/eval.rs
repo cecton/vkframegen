@@ -60,7 +60,8 @@ const USAGE: &str = "usage: eval [--root DIR] [--windows N] [--models lsfg,tiny]
   --root DIR          training working directory holding data/test.npy
                       (default: $VKFG_TRAIN_ROOT)
   --windows N         score N windows spread over the file (default: all)
-  --models LIST       models to run (default: lsfg,tiny)
+  --models LIST       models to run (default: lsfg,tiny; tiny in a build
+                      without the lsfg feature)
   --multipliers LIST  multipliers, 2 to 4 (default: 2,3,4)
   --flow-scales LIST  flow scales, 0.25 to 1.0 (default: 1.0,0.5); tiny runs
                       each at the nearest of 1.0, 0.5 and 0.25
@@ -359,7 +360,9 @@ struct Config {
 impl Config {
     fn method(&self) -> String {
         match self.model {
+            #[cfg(feature = "lsfg")]
             Model::Lsfg if self.flow_scale != 1.0 => format!("lsfg fs{}", self.flow_scale),
+            #[cfg(feature = "lsfg")]
             Model::Lsfg => "lsfg".to_owned(),
             Model::Tiny if self.flow_scale != 1.0 => format!("tiny fs{}", self.flow_scale),
             Model::Tiny => "tiny".to_owned(),
@@ -681,7 +684,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut parsed = Args {
         root: std::env::var("VKFG_TRAIN_ROOT").unwrap_or_default(),
         windows: None,
-        models: vec![Model::Lsfg, Model::Tiny],
+        models: vec![
+            #[cfg(feature = "lsfg")]
+            Model::Lsfg,
+            Model::Tiny,
+        ],
         multipliers: vec![2, 3, 4],
         flow_scales: vec![1.0, 0.5],
         frames: 200,
@@ -708,7 +715,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 parsed.models = value()?
                     .split(',')
                     .map(|m| match m.trim() {
+                        #[cfg(feature = "lsfg")]
                         "lsfg" => Ok(Model::Lsfg),
+                        #[cfg(not(feature = "lsfg"))]
+                        "lsfg" => Err("--models: lsfg needs `cargo xtask eval --lsfg`".to_owned()),
                         "tiny" => Ok(Model::Tiny),
                         other => Err(format!("--models: unknown model {other:?}")),
                     })
@@ -815,6 +825,7 @@ fn run(args: Args) -> Result<(), String> {
     let mut configs = Vec::new();
     for &model in &args.models {
         let scales = match model {
+            #[cfg(feature = "lsfg")]
             Model::Lsfg => args.flow_scales.clone(),
             Model::Tiny => {
                 let mut snapped: Vec<f32> = Vec::new();

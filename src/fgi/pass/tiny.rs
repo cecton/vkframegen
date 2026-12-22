@@ -24,8 +24,7 @@ use crate::fgi::core::sampler::Sampler;
 use crate::fgi::core::shadermodule::ShaderModule;
 use crate::fgi::device::Device;
 use crate::fgi::error::{Result, VulkanError};
-use crate::fgi::pass::EngineCtx;
-use crate::fgi::pass::mipmaps::input_for_frame;
+use crate::fgi::pass::{EngineCtx, input_for_frame};
 use crate::fgi::utils::BarrierBuilder;
 
 use vk::DescriptorType as D;

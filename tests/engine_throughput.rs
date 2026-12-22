@@ -8,7 +8,7 @@
 //! Skips itself, with a message, when no usable Vulkan device is available
 //! (a failure instead under `VKFRAMEGEN_REQUIRE_GPU=1`).
 //!
-//! Run: `cargo test --release --test engine_throughput -- --nocapture`
+//! Run: `cargo test --release --features lsfg --test engine_throughput -- --nocapture`
 //!
 //! ## Why a threshold and not a baseline
 //!
@@ -25,8 +25,8 @@
 //!
 //! The mean is measured on the wall clock, so any other load on the GPU counts
 //! against it: do not run this test alongside other GPU work (a game, a
-//! `cargo bench` in another terminal). Six parallel `cargo bench --bench
-//! engine` runs pushed it to 1.75 ms.
+//! `cargo bench` in another terminal). Six parallel `cargo bench --features
+//! lsfg --bench engine` runs pushed it to 1.75 ms.
 
 use std::time::{Duration, Instant};
 
@@ -146,9 +146,9 @@ fn one_frame_stays_under_the_ceiling() {
         "{gpu}: one generated {WIDTH}x{HEIGHT} frame takes {mean:?} on average over {ITERS} \
          presents, over the {CEILING:?} ceiling.\n\
          Make sure no other GPU work ran at the same time. Otherwise the fast path is gone: \
-         check that the shipped shaders in src/shaders still come from `cargo xtask shaders` \
+         check that the shipped shaders in src/shaders still come from `cargo xtask shaders --lsfg` \
          (a stale or hand-edited module would do it), and compare the per-resolution numbers \
-         with `cargo bench --bench engine`.",
+         with `cargo bench --features lsfg --bench engine`.",
     );
     eprintln!("{gpu}: {WIDTH}x{HEIGHT} frame {mean:?} (ceiling {CEILING:?})");
 }

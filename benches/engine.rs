@@ -3,7 +3,7 @@
 //! window, swapchain or installed layer is involved. Skips itself when no
 //! Vulkan device is available.
 //!
-//! Run: `cargo bench --bench engine`
+//! Run: `cargo bench --features lsfg --bench engine`
 
 use std::time::{Duration, Instant};
 
