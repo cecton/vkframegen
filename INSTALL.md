@@ -80,7 +80,8 @@ Until step 2 has run, this fails at compile time with a `couldn't read` error fo
 a missing `src/shaders/<name>.spv`; so does `--features lsfg` when step 2 ran
 without the DLL.
 It produces `target/release/libvkframegen.so`. If `CARGO_TARGET_DIR` is
-set, the library is written there instead, and `install.sh` looks for it there.
+set, the library is written there instead, and `install.sh` looks for it there
+(a relative value is taken from the repository root, where you build).
 
 ## 4. Install
 
