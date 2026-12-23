@@ -144,6 +144,9 @@ prints `model=Lsfg` (`model=Tiny` without the variable) in its startup line at t
   the Vulkan bindings; [`rspirv`](https://github.com/gfx-rs/rspirv), which
   reads SPIR-V in `xtask`.
 - [PyTorch](https://pytorch.org), used to train `tiny`.
-- The test frames under `tests/data/tiny/` come from Helldivers 2
-  (© Arrowhead Game Studios / Sony Interactive Entertainment) and are used for
-  testing only.
+- Game footage, recorded at 1080p 120 fps: `tiny` was trained on Helldivers 2
+  (© Arrowhead Game Studios / Sony Interactive Entertainment) and Subnautica 2
+  (© Unknown Worlds Entertainment), and evaluated on those and on Species:
+  Unknown (© its developer). The test frames under `tests/data/tiny/` come
+  from Helldivers 2 and are used for testing only; no other footage is part
+  of the repository.

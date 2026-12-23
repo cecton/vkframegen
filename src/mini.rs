@@ -1,3 +1,6 @@
+// Parts ported from lsfg-vk (MIT);
+// see THIRD-PARTY-NOTICES.md.
+
 use std::cell::RefCell;
 
 use ash::vk;

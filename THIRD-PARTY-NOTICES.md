@@ -8,7 +8,8 @@ whose notices must travel with it.
 
 `libvkframegen.so` contains a Rust port of the performance-mode (3.1p) backend
 of [lsfg-vk](https://lsfg-vk.dev): the engine under `src/fgi/`, and parts of
-`src/swapctx.rs` and `src/hooks.rs`. lsfg-vk is distributed under the MIT
+`src/swapctx.rs`, `src/hooks.rs`, `src/devctx.rs`, `src/mini.rs` and
+`src/layer.rs`. lsfg-vk is distributed under the MIT
 licence:
 
 ```text
