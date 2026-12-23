@@ -145,8 +145,10 @@ prints `model=Lsfg` (`model=Tiny` without the variable) in its startup line at t
   reads SPIR-V in `xtask`.
 - [PyTorch](https://pytorch.org), used to train `tiny`.
 - Game footage, recorded at 1080p 120 fps: `tiny` was trained on Helldivers 2
-  (© Arrowhead Game Studios / Sony Interactive Entertainment) and Subnautica 2
-  (© Unknown Worlds Entertainment), and evaluated on those and on Species:
-  Unknown (© its developer). The test frames under `tests/data/tiny/` come
-  from Helldivers 2 and are used for testing only; no other footage is part
-  of the repository.
+  and Subnautica 2, and evaluated on those and on Species: Unknown. The
+  footage is not distributed, and the model's weights contain none of it. The
+  only game images in the repository are the test frames under
+  `tests/data/tiny/`: small crops of Helldivers 2 (developed by Arrowhead Game
+  Studios, published by PlayStation Publishing LLC), used for testing only.
+  Game names are trademarks of their owners; vkframegen is not affiliated with
+  or endorsed by them.
