@@ -1,7 +1,7 @@
 ---
 title: vkframegen: what it is and how it is layered
 summary: A Rust Vulkan explicit instance layer that inserts generated frames between a game's presents and paces presents; map of its parts.
-refs: AGENTS.md, README.md, src/lib.rs, Cargo.toml, docs/superpowers/specs/2026-10-14-vkframegen-design.md
+refs: AGENTS.md, README.md, src/lib.rs, Cargo.toml
 ---
 
 vkframegen is a Vulkan **explicit instance layer** (`VK_LAYER_vkframegen`), built as the cdylib `libvkframegen.so`. It intercepts the game's swapchain presents, generates N−1 frames between consecutive real frames (multiplier N = 1–4) and paces presents so the game runs at refresh / N. It is a pure-Rust port of a C++ reference layer (lsfg-vk) trimmed to its performance mode; many types say "C++-reference mirror" and keep the reference's ordering on purpose, so future diffs against it stay easy.
@@ -16,4 +16,4 @@ Layers, from the game inward:
 4. **fgi engine** (`src/fgi/`): a _separate_ Vulkan instance and device owned by the layer, which imports those images and semaphores by fd and runs the compute shader chain.
 5. **Shaders** (`shaders/fgi/`): rust-gpu compute shaders compiled to SPIR-V and embedded in the library.
 
-Around it: `xtask/` (shader build chain and evaluation), `train/` (PyTorch training of `tiny`), `tests/`, `benches/`, `examples/`. `AGENTS.md` is the authoritative contract (env vars, build order, test rules); the design spec under `docs/superpowers/specs/` describes the current architecture.
+Around it: `xtask/` (shader build chain and evaluation), `train/` (PyTorch training of `tiny`), `tests/`, `benches/`, `examples/`. `AGENTS.md` is the authoritative contract (env vars, build order, test rules), and this knowledge base describes the architecture.

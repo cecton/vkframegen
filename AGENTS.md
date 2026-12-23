@@ -16,7 +16,7 @@ Pure-Rust rewrite of a reference layer trimmed to its performance-mode backend. 
 
 - `README.md` — what the layer is, the two models with their quality and speed, how to pick one; `INSTALL.md` — build and install.
 - `src/` — Rust: layer entry, hooks, fgi engine (frame-gen interface), config from env, logging, `shaders/` (generated, gitignored: the rust-gpu modules the engine embeds).
-- `docs/` — design spec (`superpowers/specs/`, kept current with the code) and the original implementation plan (`superpowers/plans/`, historical).
+- `docs/knowledge/` — the knowledge base: short entries on how each part of the code works.
 - Repository root — `install.sh` installs the built library and manifest into `$XDG_DATA_HOME/vulkan/explicit_layer.d` (`~/.local/share` when unset or empty) (user guide: `INSTALL.md`); `VkLayer_vkframegen.json` is the layer manifest; `flake.nix` is the dev shell (it has no layer package: the shaders cannot be generated inside a nix sandbox). `LICENSE-MIT` and `LICENSE-APACHE`: the project is dual-licensed `MIT OR Apache-2.0` (every `Cargo.toml` says so); `THIRD-PARTY-NOTICES.md` carries the licences of the work it includes or derives from (the lsfg-vk port, RIFE); the vendored code under `xtask/vendor/` keeps its own licences.
 - `benches/` — criterion benchmarks (engine, present, layer).
 - `examples/` — `eval.rs`, the quality and speed evaluation of the models (see Evaluation); `smoke.rs`, which creates an instance with the layer enabled through the loader.
@@ -91,4 +91,3 @@ Training, the teacher's targets and evaluations can run for hours. Wait for such
 - After FGI hooks vkQueuePresentKHR: exact semaphore order of the reference layer's present routine is protocol; do not reorder.
 - Rust code: no unsafe beyond FGI/FFI boundary helpers; log every unsafe entry.
 - Keep present/swapchain logic structured like the reference layer to ease future diffs. AGENTS.md must be updated whenever env var contract, layer name, or layout changes.
-- The design spec (`docs/superpowers/specs/2026-10-14-vkframegen-design.md`) describes the layer as it is, at all times: update it in the same commit as any change to what it covers (architecture, hooks, present protocol, pacing, engine, env contract, failure ladder, install, testing).
