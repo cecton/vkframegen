@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        # the flake pins the one nightly rust-gpu accepts, with rustc-dev and
+        # llvm-tools, and provides the Vulkan headers and loader
+        shell: nix develop --command bash -e {0}
+    env:
+      CARGO_TERM_COLOR: always
+      # runners have no GPU; pointing the loader at no driver keeps a software
+      # rasterizer from being picked up, so the GPU tests skip instead of
+      # running against bounds measured on real hardware
+      VK_DRIVER_FILES: /nonexistent/vk_driver.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('flake.lock', '**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      # runs first: a file derived from Lossless.dll must never be accepted
+      - name: No Lossless.dll-derived file is tracked
+        run: cargo xtask check-blobs
+      - name: Format
+        run: |
+          cargo fmt --all --check
+          # `cargo fmt` cannot run on shaders/fgi from a clean checkout: lib.rs
+          # declares the lsfg modules, which are generated and gitignored, and
+          # rustfmt fails on a missing module even behind a cfg. skip_children
+          # checks the tracked files only. tiny_weights.rs is excluded because
+          # lib.rs marks it #[rustfmt::skip], which a root-file check ignores.
+          files=$(git ls-files 'shaders/fgi/src/*.rs' ':!shaders/fgi/src/tiny_weights.rs')
+          # rustfmt given no file reads stdin and passes, so an empty list would check nothing
+          test -n "$files"
+          rustfmt --check --edition 2024 --config skip_children=true $files
+      # the layer embeds them, so nothing below builds without this step
+      - name: Shaders
+        run: cargo xtask shaders
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
