@@ -1,3 +1,6 @@
+// Parts ported from lsfg-vk (MIT);
+// see THIRD-PARTY-NOTICES.md.
+
 use std::ffi::c_void;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicU64, Ordering};

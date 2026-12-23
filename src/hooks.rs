@@ -1,3 +1,6 @@
+// Parts ported from lsfg-vk (MIT);
+// see THIRD-PARTY-NOTICES.md.
+
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char};
 use std::sync::atomic::{AtomicBool, Ordering};

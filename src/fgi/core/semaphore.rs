@@ -1,3 +1,6 @@
+// Parts ported from lsfg-vk (MIT);
+// see THIRD-PARTY-NOTICES.md.
+
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use ash::vk;

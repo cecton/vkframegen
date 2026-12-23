@@ -4,7 +4,7 @@ A Vulkan explicit instance layer that adds frame generation to any Vulkan
 game on Linux: x2 by default, x3 or x4 on request, with present pacing that
 keeps latency low. It draws no overlay and does no scaling.
 
-Repository: <https://github.com/cecton/vkframegen> (private).
+Repository: <https://github.com/cecton/vkframegen>.
 
 ## Models
 
@@ -110,12 +110,40 @@ prints `model=Lsfg` (`model=Tiny` without the variable) in its startup line at t
 
 ## Licence and credits
 
-MIT OR Apache-2.0 ([`LICENSE-MIT`](LICENSE-MIT),
-[`LICENSE-APACHE`](LICENSE-APACHE)).
+- vkframegen is licensed under MIT OR Apache-2.0 ([`LICENSE-MIT`](LICENSE-MIT),
+  [`LICENSE-APACHE`](LICENSE-APACHE)). The notices of the third-party work it
+  includes or derives from are in
+  [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
+- [lsfg-vk](https://lsfg-vk.dev) (MIT): the reference implementation the
+  engine is ported from, and the source of the vendored
+  `src/extract/trans.cpp` and `include/extract/trans.hpp` in
+  `xtask/vendor/dxbc/`.
+- DXVK's DXBC translator, via [PancakeTAS/dxbc](https://github.com/PancakeTAS/dxbc)
+  (zlib/libpng): turns the shaders of `Lossless.dll` into SPIR-V at build time
+  (`cargo xtask extract`).
+- Lossless Scaling: `Lossless.dll` is not distributed here; you need your own
+  copy of Lossless Scaling to build the `lsfg` model. vkframegen is not
+  affiliated with or endorsed by Lossless Scaling or its developer.
+- RIFE: [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) and
+  [ECCV2022-RIFE](https://github.com/hzwer/ECCV2022-RIFE) (MIT). `tiny` is this
+  project's own network, distilled from RIFE 4.6 and following IFNet's
+  design; no RIFE weights or code are part of the repository.
 
-- `Lossless.dll` belongs to Lossless Scaling and is not distributed here; you
-  provide it if you want the `lsfg` model. The shader translator in `xtask/vendor/dxbc/` is DXVK's, via
-  lsfg-vk, with its licences.
-- `tiny`'s weights come from this project's own training. Its teacher is RIFE
-  4.6 from [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) (MIT),
-  which is not part of the repository.
+  ```bibtex
+  @inproceedings{huang2022rife,
+    title={Real-Time Intermediate Flow Estimation for Video Frame Interpolation},
+    author={Huang, Zhewei and Zhang, Tianyuan and Heng, Wen and Shi, Boxin and Zhou, Shuchang},
+    booktitle={Proceedings of the European Conference on Computer Vision (ECCV)},
+    year={2022}
+  }
+  ```
+- [Bash2X/RIFE-Models](https://huggingface.co/Bash2X/RIFE-Models) (MIT): the
+  mirror the RIFE 4.6 teacher is downloaded from.
+- [rust-gpu](https://github.com/Rust-GPU/rust-gpu) (`spirv-builder`,
+  `spirv-std`), which compiles the shaders; [`ash`](https://github.com/ash-rs/ash),
+  the Vulkan bindings; [`rspirv`](https://github.com/gfx-rs/rspirv), which
+  reads SPIR-V in `xtask`.
+- [PyTorch](https://pytorch.org), used to train `tiny`.
+- The test frames under `tests/data/tiny/` come from Helldivers 2
+  (© Arrowhead Game Studios / Sony Interactive Entertainment) and are used for
+  testing only.

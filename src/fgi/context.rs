@@ -1,3 +1,6 @@
+// Parts ported from lsfg-vk (MIT);
+// see THIRD-PARTY-NOTICES.md.
+
 //! Engine context + public boundary, C++-reference mirror of the v3.1p
 //! engine-entry state machine and the Context state
 //! (8-slot render data, shader-chain creation, present routine).
