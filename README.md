@@ -137,8 +137,7 @@ prints `model=Lsfg` (`model=Tiny` without the variable) in its startup line at t
     year={2022}
   }
   ```
-- [Bash2X/RIFE-Models](https://huggingface.co/Bash2X/RIFE-Models) (MIT): the
-  mirror the RIFE 4.6 teacher is downloaded from.
+- [Bash2X/RIFE-Models](https://huggingface.co/Bash2X/RIFE-Models): an unofficial, unmodified mirror of Practical-RIFE's released weights, which Practical-RIFE distributes under MIT; the RIFE 4.6 teacher is downloaded from it.
 - [rust-gpu](https://github.com/Rust-GPU/rust-gpu) (`spirv-builder`,
   `spirv-std`), which compiles the shaders; [`ash`](https://github.com/ash-rs/ash),
   the Vulkan bindings; [`rspirv`](https://github.com/gfx-rs/rspirv), which
