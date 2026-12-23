@@ -75,3 +75,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Test frames
+
+The frames under `tests/data/tiny/` are crops of a Helldivers 2 recording
+(developed by Arrowhead Game Studios, published by PlayStation Publishing LLC),
+used for testing only; `fixture.json` names the recording and frame.
+vkframegen's licence does not cover them.

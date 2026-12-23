@@ -242,7 +242,7 @@ python train.py NAME              # runs/NAME/{model.pt,result.json}, 60 min by 
 cp "$VKFG_TRAIN_ROOT/runs/NAME/model.pt" models/tiny.pt
 cp "$VKFG_TRAIN_ROOT/runs/NAME/result.json" models/result.json
 python export.py models/tiny.pt   # shaders/fgi/src/tiny_weights.rs
-python fixture.py                 # tests/data/tiny/
+python fixture.py --root "$VKFG_TRAIN_ROOT/v2"   # tests/data/tiny/, from v2's Helldivers 2 window: v2 is built in "Datasets of the experiments"
 cd .. && cargo xtask shaders --lsfg && cargo test --release --lib \
     && VKFRAMEGEN_REQUIRE_GPU=1 cargo test --release --test tiny_parity
 cargo xtask eval --lsfg --out eval.json   # quality and speed of the models, through the engine
@@ -280,7 +280,7 @@ cargo xtask eval --lsfg --out eval.json   # quality and speed of the models, thr
   `data/test.npy`, per case and split by recording, in PyTorch: the way to
   rank models whose shaders do not exist. `probes.py motion MODEL.pt` and
   `probes.py oracle` are the two diagnostics of "Experiments".
-- Rerun `export.py` and `fixture.py` together: the fixture's expected frames
+- Rerun `export.py` and `fixture.py --root "$VKFG_TRAIN_ROOT/v2"` together (the frames are credited to v2's recording): the fixture's expected frames
   are the PyTorch model's output.
 
 ### Datasets of the experiments

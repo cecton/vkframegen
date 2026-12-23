@@ -2,6 +2,8 @@
  "width": 384,
  "height": 256,
  "source": "test window 30, rows 448-704, columns 1088-1472",
+ "recording": "Video_2026-10-21_13-32-59.mp4",
+ "frame": 79225,
  "psnr_torch_1": 29.707,
  "psnr_torch_rev_1": 30.553,
  "psnr_torch_fs2_1": 26.036,

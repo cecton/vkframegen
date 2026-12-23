@@ -15,6 +15,9 @@ directions, and compares. The crop is a multiple of 128 on both sides, so
 every pyramid level halves exactly at both flow scales and PyTorch and the
 shaders see the same sizes.
 
+fixture.json names the recording and start frame of the window, since the
+README's credits for these frames rest on it.
+
 usage: fixture.py [--root DIR] [MODEL.pt]
 """
 
@@ -32,11 +35,24 @@ W, H = 384, 256
 OUT = Path(__file__).resolve().parent.parent / "tests/data/tiny"
 
 
+def recording(data, j):
+    """A dataset built before dataset.py took several recordings has a flat
+    index of start frames with no recording number, so its recordings.json
+    has to be written by hand, with its one recording."""
+    index = np.load(f"{data}/index.npy")
+    names = [Path(p).name for p in json.loads(Path(f"{data}/recordings.json").read_text())]
+    if index.ndim == 1:
+        return names[0], int(index[int(np.where(index == -1)[0][0]) + 1 + j])
+    r, start = index[int(np.where(index[:, 0] == -1)[0][0]) + 1 + j]
+    return names[r], int(start)
+
+
 def main():
     parser = root_arg(argparse.ArgumentParser())
     parser.add_argument("model", nargs="?", default=str(Path(__file__).parent / "models/tiny.pt"))
     args = parser.parse_args()
-    test = np.load(f"{args.root}/data/test.npy", mmap_mode="r")
+    data = f"{args.root}/data"
+    test = np.load(f"{data}/test.npy", mmap_mode="r")
     cfg = json.loads(Path(args.model).with_name("result.json").read_text())
     model = TinyIFNet(cfg["levels"], cfg["chans"], cfg["nres"], cfg["feat"], cfg.get("corr", 0)).to(DEV)
     model.load_state_dict(torch.load(args.model, map_location=DEV))
@@ -68,11 +84,18 @@ def main():
     def u8(img):
         return (img.clamp(0, 1).permute(1, 2, 0).cpu().numpy() * 255 + 0.5).astype(np.uint8)
 
+    rec, start = recording(data, j)
     OUT.mkdir(parents=True, exist_ok=True)
     for old in OUT.glob("*.rgb"):
         old.unlink()
     images = {"prev": crop[0], "next": crop[4]}
-    meta = {"width": W, "height": H, "source": f"test window {j}, rows {y}-{y + H}, columns {x}-{x + W}"}
+    meta = {
+        "width": W,
+        "height": H,
+        "source": f"test window {j}, rows {y}-{y + H}, columns {x}-{x + W}",
+        "recording": rec,
+        "frame": start,
+    }
     for i in (1, 2, 3):
         images[f"real_{i}"] = crop[i]
         for scale, tag in ((1, ""), (2, "fs2_")):
