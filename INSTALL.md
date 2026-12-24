@@ -15,6 +15,48 @@ default, x3 or x4 on request) asks for the layer by name; other applications nev
   step 2 generates them from this file. Without it the layer builds with the
   project's own `tiny` model only, which is the default either way.
 
+## With Nix
+
+The flake's package builds the layer, shaders included, and replaces steps 1
+to 4. It has the `tiny` model only: the `lsfg` model needs your own
+`Lossless.dll`, which the package cannot fetch, so for it follow the steps
+below instead. The package puts the library and the manifest in
+`share/vulkan/explicit_layer.d/`, where the Vulkan loader finds them through
+`XDG_DATA_DIRS`. Applications still have to request the layer, as in step 6.
+
+Remove an `install.sh` copy first. The loader searches
+`$XDG_DATA_HOME/vulkan/explicit_layer.d/` (`~/.local/share/...`) before the
+Nix profiles, and when two manifests name the same layer the first one found
+wins, so an old copy there silently shadows the package. The commands are
+under Uninstall.
+
+- **nix profile**:
+
+  ```sh
+  nix profile install git+<repository-url>
+  ```
+
+  or `nix profile install .` from a clone. Update with
+  `nix profile upgrade vkframegen`.
+
+- **NixOS**, in a flake-based configuration with this repository as the input
+  `vkframegen`:
+
+  ```nix
+  environment.systemPackages = [ inputs.vkframegen.packages.${pkgs.system}.default ];
+  ```
+
+- **home-manager**, with the same input:
+
+  ```nix
+  home.packages = [ inputs.vkframegen.packages.${pkgs.system}.default ];
+  ```
+
+Open a new shell afterwards if your `XDG_DATA_DIRS` does not list the profile
+yet, then check the install as in step 5. The package was tested installed with
+`nix profile install .`; the NixOS, home-manager and Steam's container runtime
+installs are not tested here.
+
 ## 1. Get the source
 
 Clone the repository to any directory and enter it:
@@ -172,6 +214,10 @@ are not spaced evenly; this gets worse as the multiplier grows.
   then run `cargo build --release` and `install.sh`.
 
 ## Uninstall
+
+A Nix install goes away with the profile or configuration it came from
+(`nix profile remove vkframegen`, or by removing the package from the
+configuration). An `install.sh` copy:
 
 ```sh
 rm "${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/explicit_layer.d/libvkframegen.so" \

@@ -28,3 +28,6 @@ shaders/fgi/src/gamma3.rs
 shaders/fgi/src/gamma4.rs
 shaders/fgi/src/generate.rs
 shaders/fgi/src/mipmaps.rs
+# nix build output
+result
+result-*
