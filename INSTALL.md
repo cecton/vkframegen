@@ -22,13 +22,17 @@ to 4. It has the `tiny` model only: the `lsfg` model needs your own
 `Lossless.dll`, which the package cannot fetch, so for it follow the steps
 below instead. The package puts the library and the manifest in
 `share/vulkan/explicit_layer.d/`, where the Vulkan loader finds them through
-`XDG_DATA_DIRS`. Applications still have to request the layer, as in step 6.
+`XDG_DATA_DIRS`, and the `vkframegen` launcher in `bin/`. Applications still
+have to request the layer, as in step 6.
 
 Remove an `install.sh` copy first. The loader searches
 `$XDG_DATA_HOME/vulkan/explicit_layer.d/` (`~/.local/share/...`) before the
 Nix profiles, and when two manifests name the same layer the first one found
-wins, so an old copy there silently shadows the package. The commands are
-under Uninstall.
+wins, so with the manual `VK_INSTANCE_LAYERS` form an old copy there silently
+shadows the package. The launcher always loads the layer of its own install
+(step 6), but the `install.sh` launcher in `~/.local/bin` may come before or
+after the Nix one on `PATH`, so with both installs which build runs depends on
+`PATH`. The command is under Uninstall.
 
 - **nix profile**:
 
@@ -131,13 +135,19 @@ set, the library is written there instead, and `install.sh` looks for it there
 /path/to/vkframegen/install.sh
 ```
 
-You can run it from any directory. It copies the library and the manifest into
-`$XDG_DATA_HOME/vulkan/explicit_layer.d/` (`~/.local/share/vulkan/explicit_layer.d/`
-when `XDG_DATA_HOME` is unset). The manifest's `library_path` is relative
-(`./libvkframegen.so`), so the loader finds the library next to the manifest no
-matter where the repository is.
+You can run it from any directory, without root. It installs:
+
+- the library and the manifest into `$XDG_DATA_HOME/vulkan/explicit_layer.d/`
+  (`~/.local/share/vulkan/explicit_layer.d/` when `XDG_DATA_HOME` is unset).
+  The manifest's `library_path` is relative (`./libvkframegen.so`), so the
+  loader finds the library next to the manifest no matter where the repository
+  is.
+- the `vkframegen` launcher (step 6) into `$XDG_BIN_HOME`
+  (`~/.local/bin` when `XDG_BIN_HOME` is unset). When that directory is not on
+  your `PATH`, the script says so: use the launcher's full path then.
 
 The install is a copy, not a link. Run `install.sh` again after every rebuild.
+`install.sh --help` shows what it does.
 
 ## 5. Check the install
 
@@ -155,15 +165,39 @@ Without `VK_INSTANCE_LAYERS`, the layer is not loaded and prints nothing.
 
 ## 6. Use it
 
-Start an application with the layer requested:
+Start an application through the launcher:
+
+```sh
+vkframegen ./your-application
+vkframegen -m 3 -f 0.5 ./your-application
+```
+
+The launcher loads the layer installed next to it (`../share/vulkan/explicit_layer.d`
+from its own location, through `VK_ADD_LAYER_PATH`), so it works even when your
+desktop session does not load the Nix profile and `XDG_DATA_DIRS` does not list
+it. That copy also wins over any other copy of the layer, which the manual
+`VK_INSTANCE_LAYERS` form below does not guarantee.
+
+For Steam, the launch option is `vkframegen %command%` (options go before
+`%command%`, e.g. `vkframegen -m 3 %command%`). Steam does not always see your
+shell's `PATH`; if the game does not start and reports `vkframegen: not found`,
+give the launcher's absolute path, `/home/<you>/.nix-profile/bin/vkframegen
+%command%` with a nix profile install or `/home/<you>/.local/bin/vkframegen
+%command%` with `install.sh`. Write it out in full rather than with `~`. On a
+desktop that is not NixOS, a file in `~/.config/environment.d/` (for example
+`20-nix-profile.conf`) holding `PATH="$HOME/.nix-profile/bin:${PATH}"` puts the
+nix profile on the session's `PATH`, so `vkframegen` is found by name after you
+log out and back in.
+
+`vkframegen --help` lists its options. Each one but `--help` sets one of the
+environment variables in the table in `AGENTS.md`, and options stop at the first argument that is not one, so
+the program's own arguments are left alone. The launcher adds
+`VK_LAYER_vkframegen` to `VK_INSTANCE_LAYERS` and runs the program; without it,
+the manual form is:
 
 ```sh
 VK_INSTANCE_LAYERS=VK_LAYER_vkframegen ./your-application
 ```
-
-For Steam, the launch option is
-`VK_INSTANCE_LAYERS=VK_LAYER_vkframegen %command%`. This form is not tested
-here.
 
 Environment variables control the layer. The full list is in the env var table
 in `AGENTS.md`. The most useful ones:
@@ -200,6 +234,11 @@ are not spaced evenly; this gets worse as the multiplier grows.
 
 - **`install.sh` says there is no library.** Run steps 2 and 3
   (generate the shaders, `cargo build --release`) first.
+- **`install.sh` notes that another directory also has the layer.** A second
+  copy, from a Nix profile or a system package, is listed in `XDG_DATA_DIRS`.
+  With the manual `VK_INSTANCE_LAYERS` form the `install.sh` copy takes
+  precedence over it, and each launcher loads its own copy; remove one of the
+  two so you know which build runs.
 - **No `config:` line.** Either the layer was not requested, or the loader could
   not load it. Run the check from step 5 with `VK_LOADER_DEBUG=layer` added and
   `grep "config:"` replaced by `grep "config:\|vkframegen"`. A `was not found`
@@ -217,9 +256,11 @@ are not spaced evenly; this gets worse as the multiplier grows.
 
 A Nix install goes away with the profile or configuration it came from
 (`nix profile remove vkframegen`, or by removing the package from the
-configuration). An `install.sh` copy:
+configuration). An `install.sh` copy, with the same `XDG_DATA_HOME` and
+`XDG_BIN_HOME` as when it was installed:
 
 ```sh
-rm "${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/explicit_layer.d/libvkframegen.so" \
-   "${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/explicit_layer.d/VkLayer_vkframegen.json"
+/path/to/vkframegen/install.sh --uninstall
 ```
+
+It removes the library, the manifest and the launcher.

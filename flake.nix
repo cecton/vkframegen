@@ -80,6 +80,7 @@
             d=$out/share/vulkan/explicit_layer.d
             mkdir -p $d
             cp target/release/libvkframegen.so VkLayer_vkframegen.json $d/
+            install -Dm755 bin/vkframegen $out/bin/vkframegen
             runHook postInstall
           '';
 

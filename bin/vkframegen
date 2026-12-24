@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# vkframegen: run a program with the vkframegen Vulkan layer enabled.
+#
+#   vkframegen [options] [--] program [args...]
+#
+# The layer is explicit, so the Vulkan loader only loads it for a program that
+# asks for it. This launcher asks for it (VK_INSTANCE_LAYERS) and turns its own
+# options into the layer's VKFRAMEGEN_* variables, then replaces itself with
+# the program. As a Steam launch option:
+#
+#   vkframegen %command%
+#   vkframegen -m 3 %command%
+#
+# Variables already set in the environment are kept unless an option
+# overrides them, so `VKFRAMEGEN_MULTIPLIER=3 vkframegen game` works too. The
+# full list of variables is in AGENTS.md ("Env var contract").
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+usage: vkframegen [options] [--] program [args...]
+
+Runs program with the vkframegen frame-generation layer enabled.
+
+options:
+  -m, --multiplier N   frames shown per real frame, 1-4 (default 2; 1 = no
+                       frame generation, frame pacing only)
+  -f, --flow-scale S   flow resolution, 0.25-1.0 (default 1.0; 0.5 is faster
+                       at a small cost in quality)
+      --model NAME     tiny (default) or lsfg (needs a build with the lsfg
+                       feature)
+      --hdr            use the R8G8B8A8_UNORM path
+      --log FILE       also write the layer's log to FILE
+      --debug          log every decision of the layer (level debug)
+      --disable        load the layer but pass every call through
+  -h, --help           show this help
+
+Options stop at the first argument that is not one, so the program's own
+arguments are never read as options. An invalid value makes the layer disable
+itself; its log says why.
+USAGE
+}
+
+# an option that takes a value must have one: `vkframegen -m` alone is an error
+need_value() {
+  if [[ $# -lt 2 ]]; then
+    echo "vkframegen: $1 needs a value (see vkframegen --help)" >&2
+    exit 2
+  fi
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -m | --multiplier) need_value "$@"; export VKFRAMEGEN_MULTIPLIER="$2"; shift 2 ;;
+    -f | --flow-scale) need_value "$@"; export VKFRAMEGEN_FLOW_SCALE="$2"; shift 2 ;;
+    --model) need_value "$@"; export VKFRAMEGEN_MODEL="$2"; shift 2 ;;
+    --hdr) export VKFRAMEGEN_HDR=1; shift ;;
+    --log) need_value "$@"; export VKFRAMEGEN_LOG="$2"; shift 2 ;;
+    --debug) export VKFRAMEGEN_LOG_LEVEL=debug; shift ;;
+    --disable) export VKFRAMEGEN_DISABLE=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) echo "vkframegen: unknown option $1 (see vkframegen --help)" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+
+if [[ $# -eq 0 ]]; then
+  usage >&2
+  exit 2
+fi
+
+# Point the loader at the layer installed next to this launcher (../share,
+# true for both install.sh and the Nix package), so it is found even when the
+# session's XDG_DATA_DIRS does not list the install, and this copy wins over
+# any other one.
+here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+layers="$here/../share/vulkan/explicit_layer.d"
+if [[ -f "$layers/VkLayer_vkframegen.json" ]]; then
+  export VK_ADD_LAYER_PATH="$layers${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}"
+fi
+
+# append rather than overwrite, so layers the user already requests stay on
+export VK_INSTANCE_LAYERS="VK_LAYER_vkframegen${VK_INSTANCE_LAYERS:+:$VK_INSTANCE_LAYERS}"
+
+exec "$@"

@@ -1,7 +1,7 @@
 ---
 title: flake.nix: dev shell and installable package
 summary: The flake's devShell and packages.default: a tiny-only, Linux-only offline build of the shaders and layer from three vendored lockfiles, installed where the loader's XDG_DATA_DIRS search finds it.
-refs: flake.nix, nix/std-Cargo.lock, VkLayer_vkframegen.json, INSTALL.md
+refs: flake.nix, nix/std-Cargo.lock, VkLayer_vkframegen.json, bin/vkframegen, INSTALL.md
 ---
 
 `flake.nix` pins the one nightly rust-gpu accepts (`rustToolchain`) and exposes, for `x86_64-linux` and `aarch64-linux` only (the layer is a Linux cdylib):
@@ -18,6 +18,8 @@ The build phase writes a `CARGO_HOME/config.toml` that replaces crates-io with t
 
 ## Where it installs
 
-`$out/share/vulkan/explicit_layer.d/` holds `libvkframegen.so` and the unchanged manifest, whose `./libvkframegen.so` is relative to its own directory. The loader searches `explicit_layer.d` under `XDG_DATA_HOME` and then each `XDG_DATA_DIRS` entry, so a nix profile, `environment.systemPackages` or `home.packages` all work with no module. An `install.sh` copy under `XDG_DATA_HOME` is found first and shadows the package (same layer name, first found wins).
+`$out/share/vulkan/explicit_layer.d/` holds `libvkframegen.so` and the unchanged manifest, whose `./libvkframegen.so` is relative to its own directory. The loader searches `explicit_layer.d` under `XDG_DATA_HOME` and then each `XDG_DATA_DIRS` entry, so a nix profile, `environment.systemPackages` or `home.packages` all work with no module. With the manual `VK_INSTANCE_LAYERS` form, an `install.sh` copy under `XDG_DATA_HOME` is found first and shadows the package (same layer name, first found wins).
+
+`$out/bin/vkframegen` is the launcher `bin/vkframegen`, the same one `install.sh` puts in `~/.local/bin`; the fixup phase rewrites its `#!/usr/bin/env bash` to a store bash. The launcher resolves its own path (`readlink -f`, so the profile symlink leads to the store path) and prepends `../share/vulkan/explicit_layer.d` to `VK_ADD_LAYER_PATH` when the manifest is there. A desktop session on a non-NixOS host (and so Steam) often lacks `~/.nix-profile/share` in `XDG_DATA_DIRS`; this still finds the layer, makes the launcher's own build win over other copies, and pressure-vessel (Steam's container) imports layers from `VK_ADD_LAYER_PATH` too. On `PATH` the two launchers compete (`~/.nix-profile/bin` usually comes first), which is one more reason to keep a single install route.
 
 The library needs only libc, libgcc_s and ld-linux; libvulkan is `dlopen`ed (`ash::Entry::load`) and resolves to the loader the app already has, so `vulkan-loader` is deliberately not in its RUNPATH.
