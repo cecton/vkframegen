@@ -54,7 +54,7 @@
           pname = "vkframegen";
           version = "0.1.0";
           src = pkgs.lib.cleanSource ./.;
-          nativeBuildInputs = [ rustToolchain ];
+          nativeBuildInputs = [ rustToolchain pkgs.removeReferencesTo ];
 
           buildPhase = ''
             runHook preBuild
@@ -83,6 +83,15 @@
             install -Dm755 bin/vkframegen $out/bin/vkframegen
             runHook postInstall
           '';
+
+          # panic locations embed store paths of the toolchain's sources and the
+          # vendored crates; as references they would keep ~3 GiB of build inputs
+          # in the runtime closure
+          postFixup = ''
+            remove-references-to -t ${rustToolchain} -t ${vendor} \
+              $out/share/vulkan/explicit_layer.d/libvkframegen.so
+          '';
+          disallowedReferences = [ rustToolchain vendor ];
 
           meta = {
             description = "Vulkan explicit layer for frame generation (VK_LAYER_vkframegen)";
