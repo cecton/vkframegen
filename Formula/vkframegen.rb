@@ -3,9 +3,9 @@ class Vkframegen < Formula
   homepage "https://github.com/cecton/vkframegen"
   # .github/workflows/release.yml rewrites url, version and sha256 on each
   # release; the line shapes must stay as they are for its sed to match
-  url "https://github.com/cecton/vkframegen/releases/download/v0.1.0/vkframegen-x86_64-linux.tar.gz"
-  version "0.1.0"
-  sha256 "ddf175dc8f6c614c1b961e77eba322217d468ebe45cbcaa8dc7cf9089e1af73f"
+  url "https://github.com/cecton/vkframegen/releases/download/v0.1.1/vkframegen-x86_64-linux.tar.gz"
+  version "0.1.1"
+  sha256 "f2b00c7e0eb941b8a290e66890539cf233f892ad3dd054daa3d7e219a179474f"
   license any_of: ["MIT", "Apache-2.0"]
 
   depends_on arch: :x86_64
