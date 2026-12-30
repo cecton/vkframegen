@@ -93,6 +93,17 @@
           '';
           disallowedReferences = [ rustToolchain vendor ];
 
+          # the launcher must run in the system's /bin/sh: outside NixOS, a
+          # store bash cannot load the overlay Steam puts in LD_PRELOAD (its
+          # libGL.so.1 is not found), so it would die before the first line
+          dontPatchShebangs = true;
+          doInstallCheck = true;
+          installCheckPhase = ''
+            runHook preInstallCheck
+            [ "$(head -n1 $out/bin/vkframegen)" = '#!/bin/sh' ]
+            runHook postInstallCheck
+          '';
+
           meta = {
             description = "Vulkan explicit layer for frame generation (VK_LAYER_vkframegen)";
             license = with pkgs.lib.licenses; [ mit asl20 ];

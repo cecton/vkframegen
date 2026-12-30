@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # vkframegen: run a program with the vkframegen Vulkan layer enabled.
 #
 #   vkframegen [options] [--] program [args...]
@@ -14,10 +14,16 @@
 # Variables already set in the environment are kept unless an option
 # overrides them, so `VKFRAMEGEN_MULTIPLIER=3 vkframegen game` works too. The
 # full list of variables is in AGENTS.md ("Env var contract").
-set -euo pipefail
+#
+# Steam starts this script with its overlay in LD_PRELOAD, which a program from
+# Nix cannot load outside NixOS. So it must stay on the system's /bin/sh, in
+# POSIX syntax (the Nix package leaves the shebang on line 1 unpatched), and it
+# clears LD_PRELOAD for the commands it calls itself, which PATH may take from
+# Nix. The program still gets LD_PRELOAD, and so the overlay.
+set -eu
 
 usage() {
-  cat <<'USAGE'
+  LD_PRELOAD= cat <<'USAGE'
 usage: vkframegen [options] [--] program [args...]
 
 Runs program with the vkframegen frame-generation layer enabled.
@@ -43,13 +49,13 @@ USAGE
 
 # an option that takes a value must have one: `vkframegen -m` alone is an error
 need_value() {
-  if [[ $# -lt 2 ]]; then
+  if [ $# -lt 2 ]; then
     echo "vkframegen: $1 needs a value (see vkframegen --help)" >&2
     exit 2
   fi
 }
 
-while [[ $# -gt 0 ]]; do
+while [ $# -gt 0 ]; do
   case "$1" in
     -m | --multiplier) need_value "$@"; export VKFRAMEGEN_MULTIPLIER="$2"; shift 2 ;;
     -f | --flow-scale) need_value "$@"; export VKFRAMEGEN_FLOW_SCALE="$2"; shift 2 ;;
@@ -65,7 +71,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ $# -eq 0 ]]; then
+if [ $# -eq 0 ]; then
   usage >&2
   exit 2
 fi
@@ -74,9 +80,10 @@ fi
 # true for install.sh, the Nix package and the Homebrew formula), so it is
 # found even when the session's XDG_DATA_DIRS does not list the install, and
 # this copy wins over any other one.
-here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+here="$(LD_PRELOAD= readlink -f "$0")"
+here="${here%/*}"
 layers="$here/../share/vulkan/explicit_layer.d"
-if [[ -f "$layers/VkLayer_vkframegen.json" ]]; then
+if [ -f "$layers/VkLayer_vkframegen.json" ]; then
   export VK_ADD_LAYER_PATH="$layers${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}"
 fi
 
