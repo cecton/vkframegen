@@ -5,7 +5,7 @@ class Vkframegen < Formula
   # release; the line shapes must stay as they are for its sed to match
   url "https://github.com/cecton/vkframegen/releases/download/v0.1.0/vkframegen-x86_64-linux.tar.gz"
   version "0.1.0"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "ddf175dc8f6c614c1b961e77eba322217d468ebe45cbcaa8dc7cf9089e1af73f"
   license any_of: ["MIT", "Apache-2.0"]
 
   depends_on arch: :x86_64
