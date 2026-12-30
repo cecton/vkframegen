@@ -1,0 +1,111 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    defaults:
+      run:
+        # the same toolchain as the CI: the one nightly rust-gpu accepts
+        shell: nix develop --command bash -e {0}
+    env:
+      CARGO_TERM_COLOR: always
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('flake.lock', '**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      - name: Tag matches the crate version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+      # the release is redistributed: nothing derived from Lossless.dll may be in it
+      - name: No Lossless.dll-derived file is tracked
+        run: cargo xtask check-blobs
+      - name: Shaders
+        run: cargo xtask shaders
+      # never --features lsfg: that build embeds shaders derived from Lossless.dll
+      - name: Build
+        run: cargo build --release
+      - name: Make the library portable
+        run: |
+          lib=target/release/libvkframegen.so
+          # a dev-shell build points its RUNPATH into /nix/store, which does
+          # not exist on the users' machines and leaks the build paths
+          patchelf --remove-rpath "$lib"
+          # Bazzite and SteamOS have a newer glibc; this ceiling keeps a
+          # dependency bump from silently dropping older distros
+          # read objdump on its own: a failure inside a pipeline would leave an
+          # empty version, which passes the ceiling
+          symbols=$(objdump -T "$lib")
+          max=$(grep -o 'GLIBC_[0-9.]*' <<< "$symbols" | sed 's/^GLIBC_//' | sort -uV | tail -n1)
+          echo "highest glibc symbol version: $max"
+          if [ "$(printf '%s\n' "$max" 2.34 | sort -V | tail -n1)" != 2.34 ]; then
+            echo "the library needs glibc $max, above the 2.34 ceiling" >&2
+            exit 1
+          fi
+      - name: Pack
+        id: pack
+        run: |
+          rm -rf dist
+          mkdir -p dist/vkframegen/bin
+          cp target/release/libvkframegen.so VkLayer_vkframegen.json install.sh \
+            LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md dist/vkframegen/
+          cp bin/vkframegen dist/vkframegen/bin/
+          # the asset name carries no version, so releases/latest/download/ keeps working
+          tar -C dist -czf dist/vkframegen-x86_64-linux.tar.gz vkframegen
+          (cd dist && sha256sum vkframegen-x86_64-linux.tar.gz > vkframegen-x86_64-linux.tar.gz.sha256)
+          echo "sha256=$(cut -d' ' -f1 dist/vkframegen-x86_64-linux.tar.gz.sha256)" >> "$GITHUB_OUTPUT"
+      - name: Publish
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes \
+            dist/vkframegen-x86_64-linux.tar.gz dist/vkframegen-x86_64-linux.tar.gz.sha256
+
+  # `brew upgrade` (run by Bazzite's updater) only sees a release once the
+  # formula on main names it
+  homebrew:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Point the formula at the release
+        env:
+          SHA256: ${{ needs.release.outputs.sha256 }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/vkframegen-x86_64-linux.tar.gz"
+          sed -i -E \
+            -e "s|^  url \".*\"$|  url \"$url\"|" \
+            -e "s|^  version \".*\"$|  version \"$version\"|" \
+            -e "s|^  sha256 \".*\"$|  sha256 \"$SHA256\"|" \
+            Formula/vkframegen.rb
+          grep -qF "sha256 \"$SHA256\"" Formula/vkframegen.rb
+          if git diff --quiet; then
+            echo "the formula already names $GITHUB_REF_NAME"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore(brew): update the formula to $GITHUB_REF_NAME"
+          git push origin HEAD:main

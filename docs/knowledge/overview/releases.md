@@ -1,0 +1,18 @@
+---
+title: Binary releases and the Homebrew tap
+summary: release.yml builds a portable tiny-only tarball on a v* tag and publishes it; a second job points Formula/vkframegen.rb at it so brew upgrade (Bazzite's updater) follows releases.
+refs: .github/workflows/release.yml, Formula/vkframegen.rb, install.sh, INSTALL.md
+---
+
+Releases exist for distros where building is impractical: Bazzite and SteamOS are immutable images, and the pinned nightly plus rust-gpu cannot be installed there, nor can Homebrew build it (its Rust is stable, and `rustc_codegen_spirv` accepts only the pinned nightly). So every non-Nix install path ships the prebuilt library.
+
+**The build** (`.github/workflows/release.yml`, on a pushed `v*` tag) runs in the flake's dev shell like the CI. The tag must equal the `Cargo.toml` version. It never builds `--features lsfg`: that build embeds shaders derived from `Lossless.dll`, which must not be redistributed, and `check-blobs` runs first for the same reason. Two steps make the library portable:
+
+- `patchelf --remove-rpath`: a dev-shell build carries a RUNPATH into `/nix/store` (and the build directory), which other machines lack and which leaks build paths. The library only needs `libc`, `libgcc_s` and `ld-linux`.
+- a glibc ceiling: the job fails when `objdump -T` shows a `GLIBC_` symbol version above 2.34, so a dependency bump cannot silently drop older distros.
+
+**The tarball** `vkframegen-x86_64-linux.tar.gz` (plus `.sha256`) holds one directory, `vkframegen/`, with the library, the manifest, `bin/vkframegen`, `install.sh` and the licence files. Its name has no version so `releases/latest/download/` stays a stable URL. `install.sh` uses a `libvkframegen.so` next to itself when there is one, else the build's `<target dir>/release/`; a clone never has one at its root, so the same script serves both.
+
+**Homebrew**: the repository is its own tap (`Formula/vkframegen.rb`). The formula installs the library and manifest into the keg's `share/vulkan/explicit_layer.d` and the launcher into `bin/`; brew's `bin` symlink resolves (`readlink -f`) into the keg, where the launcher's `../share` lookup finds the layer. After publishing, the `homebrew` job checks out `main`, rewrites the formula's `url`, `version` and `sha256` lines with `sed` (their one-line shape must stay), and pushes. `brew upgrade` then picks the release up; Bazzite's updater runs it unattended, which is the point for gaming machines without a keyboard. The committed values before the first release are placeholders.
+
+Untested: Proton games run in pressure-vessel, and whether the layer reaches that container from `~/.local` or the brew prefix is unknown.

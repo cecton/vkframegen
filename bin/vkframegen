@@ -71,9 +71,9 @@ if [[ $# -eq 0 ]]; then
 fi
 
 # Point the loader at the layer installed next to this launcher (../share,
-# true for both install.sh and the Nix package), so it is found even when the
-# session's XDG_DATA_DIRS does not list the install, and this copy wins over
-# any other one.
+# true for install.sh, the Nix package and the Homebrew formula), so it is
+# found even when the session's XDG_DATA_DIRS does not list the install, and
+# this copy wins over any other one.
 here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 layers="$here/../share/vulkan/explicit_layer.d"
 if [[ -f "$layers/VkLayer_vkframegen.json" ]]; then

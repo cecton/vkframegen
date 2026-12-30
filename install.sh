@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # install.sh: install the vkframegen layer and its launcher for the current user.
 #
-#   ./install.sh               install (or update) after `cargo build --release`
+#   ./install.sh               install (or update) after `cargo build --release`,
+#                              or from an extracted release tarball
 #   ./install.sh --uninstall   remove what this script installed
 #
 # It installs, without root:
@@ -14,11 +15,12 @@
 # The files are copies, so run the script again after every rebuild.
 #
 # It can be run from any directory: the repository is found from the script's
-# own location, and the built library under its target directory.
+# own location, and the library next to the script (a release tarball) or else
+# under the repository's target directory (a build).
 set -euo pipefail
 
 usage() {
-  sed -n '2,17s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"
+  sed -n '2,19s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"
 }
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,7 +32,13 @@ target="${CARGO_TARGET_DIR:-$root/target}"
 if [[ "$target" != /* ]]; then
   target="$root/$target"
 fi
-lib="$target/release/libvkframegen.so"
+# A release tarball ships the library next to this script; a clone never has
+# one there, since cargo writes only under the target directory.
+if [[ -f "$root/libvkframegen.so" ]]; then
+  lib="$root/libvkframegen.so"
+else
+  lib="$target/release/libvkframegen.so"
+fi
 
 # `${VAR:-default}` also covers a variable that is set but empty, which the XDG
 # spec says to treat as unset.
@@ -40,7 +48,8 @@ bin_dir="${XDG_BIN_HOME:-$HOME/.local/bin}"
 install_files() {
   if [[ ! -f "$lib" ]]; then
     echo "error: $lib does not exist." >&2
-    echo "Generate the shaders and build first, in $root (INSTALL.md, steps 2 and 3):" >&2
+    echo "From a release tarball, run the install.sh it contains: the library sits next to it." >&2
+    echo "From a clone, generate the shaders and build first, in $root (INSTALL.md, steps 2 and 3):" >&2
     echo "  cargo xtask shaders && cargo build --release" >&2
     exit 1
   fi

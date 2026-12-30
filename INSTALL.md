@@ -7,13 +7,50 @@ default, x3 or x4 on request) asks for the layer by name; other applications nev
 ## Requirements
 
 - Linux with a Vulkan loader and driver (Mesa or a vendor driver).
-- The build tools and the pinned nightly Rust toolchain. `nix develop` in the
-  repository provides all of them, including the Vulkan headers, `vulkaninfo`
-  and a C++ compiler.
+- To build it, the build tools and the pinned nightly Rust toolchain.
+  `nix develop` in the repository provides all of them, including the Vulkan
+  headers, `vulkaninfo` and a C++ compiler. A release needs none of them.
 - Optionally, Lossless Scaling's `Lossless.dll` (from your own Steam install),
   for the `lsfg` model. The repository contains no shader derived from it:
   step 2 generates them from this file. Without it the layer builds with the
   project's own `tiny` model only, which is the default either way.
+
+## From a release (Bazzite, SteamOS, any distro)
+
+Each release on GitHub has a prebuilt x86_64 build,
+`vkframegen-x86_64-linux.tar.gz`, that replaces steps 1 to 4. It has the
+`tiny` model only: the `lsfg` model needs your own `Lossless.dll`, so for it
+build from source instead. It needs glibc 2.34 or newer, which every current
+distro has.
+
+- **Homebrew** (Bazzite ships it). Updates come with `brew upgrade`, which
+  Bazzite's system updater runs on its own, so a machine without a keyboard
+  stays up to date:
+
+  ```sh
+  brew tap cecton/vkframegen https://github.com/cecton/vkframegen
+  brew install cecton/vkframegen/vkframegen
+  ```
+
+  The Steam launch option is then
+  `/home/linuxbrew/.linuxbrew/bin/vkframegen %command%` (Bazzite's prefix;
+  `brew --prefix` shows yours).
+
+- **Tarball**, without Homebrew:
+
+  ```sh
+  curl -L https://github.com/cecton/vkframegen/releases/latest/download/vkframegen-x86_64-linux.tar.gz | tar xz
+  ./vkframegen/install.sh
+  ```
+
+  `install.sh` installs into `~/.local` as in step 4. To update, run the same
+  two commands again. The Steam launch option is
+  `/home/<you>/.local/bin/vkframegen %command%`.
+
+Write the launcher's path in full in Steam: gaming mode does not have your
+shell's `PATH`. Then check the install as in step 5 and use it as in step 6.
+Proton games run inside Steam's container runtime (pressure-vessel), and
+whether the layer reaches them there is not tested yet.
 
 ## With Nix
 
@@ -232,8 +269,10 @@ are not spaced evenly; this gets worse as the multiplier grows.
 
 ## Troubleshooting
 
-- **`install.sh` says there is no library.** Run steps 2 and 3
-  (generate the shaders, `cargo build --release`) first.
+- **`install.sh` says there is no library.** From a clone, run steps 2 and 3
+  (generate the shaders, `cargo build --release`) first. From a release, run
+  the `install.sh` of the extracted `vkframegen/` directory: the library is
+  next to it.
 - **`install.sh` notes that another directory also has the layer.** A second
   copy, from a Nix profile or a system package, is listed in `XDG_DATA_DIRS`.
   With the manual `VK_INSTANCE_LAYERS` form the `install.sh` copy takes
@@ -256,7 +295,8 @@ are not spaced evenly; this gets worse as the multiplier grows.
 
 A Nix install goes away with the profile or configuration it came from
 (`nix profile remove vkframegen`, or by removing the package from the
-configuration). An `install.sh` copy, with the same `XDG_DATA_HOME` and
+configuration), and a Homebrew one with `brew uninstall vkframegen`. An
+`install.sh` copy, with the same `XDG_DATA_HOME` and
 `XDG_BIN_HOME` as when it was installed:
 
 ```sh
