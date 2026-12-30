@@ -101,6 +101,41 @@ jobs:
             -e "s|^  sha256 \".*\"$|  sha256 \"$SHA256\"|" \
             Formula/vkframegen.rb
           grep -qF "sha256 \"$SHA256\"" Formula/vkframegen.rb
+      # the formula reaches gaming machines through an unattended `brew
+      # upgrade`, so it is pushed only once the release has been loaded and
+      # installed here: any failing step below stops the job before the push
+      - name: Download the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/release"
+          mkdir -p "$dir"
+          gh release download "$GITHUB_REF_NAME" --dir "$dir" \
+            --pattern vkframegen-x86_64-linux.tar.gz \
+            --pattern vkframegen-x86_64-linux.tar.gz.sha256
+          (cd "$dir" && sha256sum -c vkframegen-x86_64-linux.tar.gz.sha256)
+          tar -C "$dir" -xzf "$dir/vkframegen-x86_64-linux.tar.gz"
+      # a stock Ubuntu without /nix/store: the library must load with the
+      # RUNPATH gone and the system glibc
+      - name: The library loads outside Nix
+        run: python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "$RUNNER_TEMP/release/vkframegen/libvkframegen.so"
+      # the runner's Homebrew lives under the same prefix as Bazzite's; current
+      # brew refuses to install a formula from a file path, hence the local tap
+      - name: Install the formula with Homebrew
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          export PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
+          brew tap-new --no-git vkframegen/local
+          cp Formula/vkframegen.rb "$(brew --repo vkframegen/local)/Formula/"
+          brew install vkframegen/local/vkframegen
+          brew test vkframegen/local/vkframegen
+          # brew rewrites the RPATH of the ELF files it installs on Linux; a
+          # brew lib dir here would let a game load brew's libgcc_s
+          readelf -d "$(brew --prefix vkframegen/local/vkframegen)/share/vulkan/explicit_layer.d/libvkframegen.so"
+      - name: Push the formula
+        run: |
           if git diff --quiet; then
             echo "the formula already names $GITHUB_REF_NAME"
             exit 0
