@@ -21,7 +21,9 @@ class Vkframegen < Formula
 
   def caveats
     <<~EOS
-      In Steam, use the launcher's full path as the launch option:
+      In Steam, use this launch option:
+        vkframegen %command%
+      If Steam does not find it, write the full path:
         #{HOMEBREW_PREFIX}/bin/vkframegen %command%
     EOS
   end

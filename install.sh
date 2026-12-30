@@ -75,7 +75,7 @@ install_files() {
 
   echo
   echo "Run a program with frame generation:  vkframegen program [args...]"
-  echo "In Steam, as the launch option:       vkframegen %command%"
+  echo "In Steam, as the launch option:       $bin_dir/vkframegen %command%"
   echo "Options (multiplier, flow scale, ...): vkframegen --help"
 }
 

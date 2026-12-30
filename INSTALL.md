@@ -32,14 +32,16 @@ distro has.
   brew install cecton/vkframegen/vkframegen
   ```
 
-  The Steam launch option is then
-  `/home/linuxbrew/.linuxbrew/bin/vkframegen %command%` (Bazzite's prefix;
-  `brew --prefix` shows yours).
+  The Steam launch option is then `vkframegen %command%`: on Bazzite, brew's
+  `bin` is on the `PATH` of Steam in gaming mode too. Elsewhere, if the bare
+  name is not found, write the full path,
+  `/home/linuxbrew/.linuxbrew/bin/vkframegen %command%` (`brew --prefix`
+  shows your prefix).
 
 - **Tarball**, without Homebrew:
 
   ```sh
-  curl -L https://github.com/cecton/vkframegen/releases/latest/download/vkframegen-x86_64-linux.tar.gz | tar xz
+  curl -fL https://github.com/cecton/vkframegen/releases/latest/download/vkframegen-x86_64-linux.tar.gz | tar xz
   ./vkframegen/install.sh
   ```
 
@@ -47,10 +49,11 @@ distro has.
   two commands again. The Steam launch option is
   `/home/<you>/.local/bin/vkframegen %command%`.
 
-Write the launcher's path in full in Steam: gaming mode does not have your
-shell's `PATH`. Then check the install as in step 5 and use it as in step 6.
-Proton games run inside Steam's container runtime (pressure-vessel), and
-whether the layer reaches them there is not tested yet.
+For the tarball, write the launcher's path in full in Steam: gaming mode may
+not have `~/.local/bin` on its `PATH`. Then check the install as in step 5 and
+use it as in step 6. Proton: the Homebrew install was tested on Bazzite with
+one Proton game in gaming mode, where the layer reaches Steam's container
+runtime (pressure-vessel).
 
 ## With Nix
 

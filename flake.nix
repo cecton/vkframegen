@@ -52,7 +52,7 @@
         # which must never reach the store or a binary cache
         vkframegen = pkgs.stdenv.mkDerivation {
           pname = "vkframegen";
-          version = "0.1.0";
+          version = "0.1.1";
           src = pkgs.lib.cleanSource ./.;
           nativeBuildInputs = [ rustToolchain pkgs.removeReferencesTo ];
 

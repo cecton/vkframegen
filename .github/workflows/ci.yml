@@ -20,9 +20,9 @@ jobs:
       # running against bounds measured on real hardware
       VK_DRIVER_FILES: /nonexistent/vk_driver.json
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
